@@ -1,0 +1,87 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
+
+    <!-- Клиент ходит на goose serve по ws(s):// -->
+    <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <!-- Уведомление о готовом ответе (Android 13+; EMUI 15 тоже спрашивает) -->
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <uses-permission android:name="android.permission.VIBRATE" />
+
+    <!--
+      Страж соединения (GooseForegroundService). Пока идёт ход агента, сервис
+      держит foreground-уведомление, partial wake lock и Wi-Fi lock: без них
+      экран гаснет, CPU уходит в doze, а сокет WebSocket замораживается — ход
+      обрывался ровно на блокировке экрана.
+
+      Тип specialUse, а не dataSync: с Android 14 dataSync ограничен десятью
+      часами в сутки и показывается как «синхронизация данных», а у нас живое
+      соединение с self-hosted сервером. REQUEST_IGNORE_BATTERY_OPTIMIZATIONS
+      нужен только для системного диалога «не оптимизировать» в настройках —
+      EMUI этого диалога может не показать, тогда ведём на экран автозапуска.
+    -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
+    <uses-permission android:name="android.permission.CHANGE_WIFI_STATE" />
+    <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
+
+    <!--
+      Секретный ключ goose serve живёт в SharedPreferences goose.prefs, поэтому
+      резервное копирование запрещено на всех ветках: allowBackup закрывает
+      Android <= 11, dataExtractionRules — Android 12+, где первый атрибут уже
+      устарел. fullBackupContent добавлен потому, что lint просит явность и на
+      промежуточных версиях.
+    -->
+    <application
+        android:name=".GooseApp"
+        android:allowBackup="false"
+        android:dataExtractionRules="@xml/data_extraction_rules"
+        android:fullBackupContent="false"
+        android:icon="@mipmap/ic_launcher"
+        android:label="@string/app_name"
+        android:networkSecurityConfig="@xml/network_security"
+        android:roundIcon="@mipmap/ic_launcher_round"
+        android:supportsRtl="true"
+        android:theme="@style/Theme.Goose"
+        tools:targetApi="34">
+
+        <activity
+            android:name=".SessionsActivity"
+            android:exported="true"
+            android:launchMode="singleTop">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+
+        <activity
+            android:name=".ChatActivity"
+            android:exported="false"
+            android:parentActivityName=".SessionsActivity"
+            android:windowSoftInputMode="adjustResize" />
+
+        <activity
+            android:name=".SettingsActivity"
+            android:exported="false"
+            android:parentActivityName=".SessionsActivity"
+            android:windowSoftInputMode="adjustResize" />
+
+        <!--
+          Страж соединения. Запускает его GooseConnection: включается на ход
+          агента, запрос разрешения или переподключение, выключается через
+          паузу после того, как всё закончилось. Runtime-файлов не имеет.
+        -->
+        <service
+            android:name=".GooseForegroundService"
+            android:exported="false"
+            android:foregroundServiceType="specialUse">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="keeps the WebSocket to a self-hosted goose serve open while the screen is locked" />
+        </service>
+    </application>
+</manifest>

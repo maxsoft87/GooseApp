@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Палитра: чернильный Slate + янтарный акцент «гусиный клюв». -->
+    <color name="background">#FFF4F6F8</color>
+    <color name="surface">#FFFFFFFF</color>
+    <color name="surface_alt">#FFE9EDF1</color>
+    <color name="outline">#FFD4DAE1</color>
+    <color name="text_primary">#FF141A21</color>
+    <color name="text_muted">#FF5E6875</color>
+    <color name="primary">#FFB84A0F</color>
+    <color name="on_primary">#FFFFFFFF</color>
+    <color name="accent">#FFF5A524</color>
+    <color name="user_bubble">#FF14324A</color>
+    <color name="user_bubble_text">#FFFFFFFF</color>
+    <color name="tool_border">#FFC9D2DB</color>
+    <color name="danger">#FFC42B1C</color>
+    <color name="thought">#FF5E6875</color>
+    <color name="status_ok">#FF157F4B</color>
+    <color name="status_bad">#FFC42B1C</color>
+    <color name="status_wait">#FFF5A524</color>
+
+    <!--
+      Фон кнопки «вниз» над лентой. Отдельный цвет, а не @color/surface напрямую:
+      в тёмной теме surface (#161B22) почти не отличается от фона экрана
+      (#0D1117), а тени на тёмном почти не видно — плавающая кнопка
+      превращалась бы в невидимку. surface_alt там заметно светлее.
+    -->
+    <color name="fab_scroll_bg">@color/surface</color>
+</resources>

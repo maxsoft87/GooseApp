@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="background">#FF0D1117</color>
+    <color name="surface">#FF161B22</color>
+    <color name="surface_alt">#FF1F262E</color>
+    <color name="outline">#FF2C343E</color>
+    <color name="text_primary">#FFE8EBEF</color>
+    <color name="text_muted">#FF9BA6B2</color>
+    <color name="primary">#FFF5A524</color>
+    <color name="on_primary">#FF17191C</color>
+    <color name="accent">#FFF5A524</color>
+    <color name="user_bubble">#FF1E4B6B</color>
+    <color name="user_bubble_text">#FFEFF6FF</color>
+    <color name="tool_border">#FF313A45</color>
+    <color name="danger">#FFF85149</color>
+    <color name="thought">#FF9BA6B2</color>
+    <color name="status_ok">#FF3FB950</color>
+    <color name="status_bad">#FFF85149</color>
+    <color name="status_wait">#FFF5A524</color>
+
+    <!-- Фон кнопки «вниз»: surface тут слился бы с фоном экрана, тень на тёмном
+         почти не читается. surface_alt заметно светлее — см. values/colors.xml. -->
+    <color name="fab_scroll_bg">@color/surface_alt</color>
+</resources>

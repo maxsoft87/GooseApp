@@ -1,0 +1,68 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools"
+    android:id="@+id/thoughtRow"
+    android:layout_width="match_parent"
+    android:layout_height="wrap_content"
+    android:layout_marginStart="12dp"
+    android:layout_marginTop="4dp"
+    android:layout_marginEnd="12dp"
+    android:layout_marginBottom="4dp"
+    android:background="@drawable/bg_thought"
+    android:orientation="vertical"
+    android:padding="12dp">
+
+    <!--
+      Шапка карточки. Кнопка «Развернуть» — не единственный обработчик: вся
+      шапка тапается, потому что на узком экране попасть в текст кнопки
+      размером 13sp неудобно, а рядом с ней больше ничего нет.
+    -->
+    <LinearLayout
+        android:id="@+id/thoughtHeader"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:background="?attr/selectableItemBackground"
+        android:gravity="center_vertical"
+        android:orientation="horizontal">
+
+        <TextView
+            android:id="@+id/thoughtLabel"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="1"
+            android:text="@string/thought"
+            android:textColor="@color/thought"
+            android:textSize="12sp"
+            android:textStyle="bold"
+            tools:text="Ход рассуждений" />
+
+        <TextView
+            android:id="@+id/thoughtToggle"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginStart="8dp"
+            android:paddingStart="8dp"
+            android:paddingTop="4dp"
+            android:paddingEnd="8dp"
+            android:paddingBottom="4dp"
+            android:text="@string/expand_thought"
+            android:textColor="@color/primary"
+            android:textSize="13sp"
+            android:textStyle="bold"
+            tools:text="Развернуть" />
+    </LinearLayout>
+
+    <TextView
+        android:id="@+id/thoughtText"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="6dp"
+        android:fontFamily="sans-serif"
+        android:textColor="@color/thought"
+        android:textIsSelectable="true"
+        android:textSize="14sp"
+        android:textStyle="italic"
+        android:visibility="gone"
+        tools:text="Проверю сначала логи сервиса."
+        tools:visibility="visible" />
+</LinearLayout>

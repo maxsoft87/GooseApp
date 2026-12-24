@@ -1,0 +1,187 @@
+package app.goose.mobile
+
+import app.goose.acp.ToolCallView
+import app.goose.acp.ToolKind
+import app.goose.acp.ToolStatus
+import app.goose.acp.Update
+import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertNull
+import org.junit.jupiter.api.Assertions.assertTrue
+import org.junit.jupiter.api.Test
+
+/**
+ * Разбор `session/update` в ленту.
+ *
+ * Тесты живут в :app, а не в :acp, потому что защищают не протокол, а то, как
+ * мы его показываем: `[Transcript]` — чистая JVM-логика, Android ему не нужен.
+ *
+ * Главное, что тут проверяется, — ход рассуждений. Goose думает обрывками
+ * вокруг каждого инструмента, и если закрывать карточку на каждой границе,
+ * один запрос превращается в десяток карточек по два слова.
+ */
+class TranscriptTest {
+
+    private fun thought(text: String) = Update.Thought(SESSION, text)
+    private fun agent(text: String) = Update.AgentText(SESSION, text)
+    private fun user(text: String) = Update.UserText(SESSION, text)
+
+    private fun tool(id: String, status: ToolStatus = ToolStatus.COMPLETED) = Update.Tool(
+        SESSION,
+        ToolCallView(
+            id = id,
+            title = "grep goose",
+            name = "grep",
+            kind = ToolKind.OTHER,
+            status = status,
+            text = null,
+            diffPath = null,
+            diffOld = null,
+            diffNew = null,
+            locations = emptyList(),
+            rawInputSummary = null,
+            rawOutputSummary = null,
+        ),
+    )
+
+    private fun kinds(t: Transcript) = t.snapshot().map { it.kind }
+
+    @Test
+    fun `обрывки мысли вокруг инструмента ложатся в одну карточку`() {
+        val t = Transcript()
+        t.addUserText("почему сервер падает?")
+        t.apply(thought("Проверю логи."))
+        t.apply(tool("t1"))
+        t.apply(thought("Теперь почитаю конфиг."))
+        t.apply(agent("Причина в таймауте."))
+
+        assertEquals(
+            listOf(ItemKind.USER, ItemKind.THOUGHT, ItemKind.TOOL, ItemKind.AGENT),
+            kinds(t),
+        )
+        // Один блок, а внутри — два куска, разделённые абзацем: между ними в ленте
+        // стоял инструмент, и склеивать их вплотную нельзя.
+        assertEquals("Проверю логи.\n\nТеперь почитаю конфиг.", t.snapshot().single { it.kind == ItemKind.THOUGHT }.text)
+    }
+
+    @Test
+    fun `смежные куски мысли склеиваются без разделителя`() {
+        val t = Transcript()
+        t.addUserText("привет")
+        t.apply(thought("Сейчас "))
+        t.apply(thought("посмотрю."))
+
+        val block = t.snapshot().single { it.kind == ItemKind.THOUGHT }
+        assertEquals("Сейчас посмотрю.", block.text)
+    }
+
+    @Test
+    fun `новый кусок не сворачивает карточку, которую развернули`() {
+        val t = Transcript()
+        t.addUserText("вопрос")
+        t.apply(thought("первая мысль"))
+
+        val block = t.snapshot().single { it.kind == ItemKind.THOUGHT }
+        assertTrue(block.streaming, "пока ход идёт, карточка стриминговая")
+        assertFalse(block.expanded, "по умолчанию карточка свернута")
+
+        assertTrue(t.toggleExpanded(block.id))
+        t.apply(thought(", и вторая"))
+
+        val after = t.snapshot().single { it.kind == ItemKind.THOUGHT }
+        assertEquals(block.id, after.id, "карточка осталась одной и той же")
+        assertTrue(after.expanded, "развернутое состояние пережило новый кусок")
+        assertEquals("первая мысль, и вторая", after.text)
+    }
+
+    @Test
+    fun `сообщение пользователя начинает новый блок рассуждений`() {
+        val t = Transcript()
+        t.addUserText("первый вопрос")
+        t.apply(thought("думаю о первом"))
+        t.addUserText("второй вопрос")
+        t.apply(thought("думаю о втором"))
+
+        val blocks = t.snapshot().filter { it.kind == ItemKind.THOUGHT }
+        assertEquals(listOf("думаю о первом", "думаю о втором"), blocks.map { it.text })
+    }
+
+    @Test
+    fun `служебная строка посередине хода не разрывает блок`() {
+        val t = Transcript()
+        t.addUserText("вопрос")
+        t.apply(thought("начала думать"))
+        t.addNotice("Переподключились")
+        t.apply(thought("продолжаю думать"))
+
+        val blocks = t.snapshot().filter { it.kind == ItemKind.THOUGHT }
+        assertEquals(1, blocks.size, "переподключение — не граница хода")
+        assertEquals("начала думать\n\nпродолжаю думать", blocks.first().text)
+    }
+
+    @Test
+    fun `на реплее истории блоки рассуждений остаются на запрос`() {
+        val t = Transcript()
+        t.replaying = true
+        t.apply(user("первый"))
+        t.apply(thought("мысль первого"))
+        t.apply(agent("ответ первого"))
+        t.apply(user("второй"))
+        t.apply(thought("мысль второго"))
+        t.apply(agent("ответ второго"))
+
+        val blocks = t.snapshot().filter { it.kind == ItemKind.THOUGHT }
+        assertEquals(
+            listOf("мысль первого", "мысль второго"),
+            blocks.map { it.text },
+            "мысли всех запросов истории не должны склеиться в одну карточку",
+        )
+    }
+
+    @Test
+    fun `окончание хода гасит курсор, но не трогает развернутое состояние`() {
+        val t = Transcript()
+        t.addUserText("вопрос")
+        t.apply(thought("подумаю"))
+        t.apply(agent("ответ"))
+
+        val block = t.snapshot().single { it.kind == ItemKind.THOUGHT }
+        assertTrue(t.toggleExpanded(block.id))
+        assertTrue(t.finishStreaming())
+
+        val after = t.snapshot().single { it.kind == ItemKind.THOUGHT }
+        assertFalse(after.streaming, "курсор мигания погашен")
+        assertTrue(after.expanded)
+        assertNull(
+            t.snapshot().firstOrNull { it.streaming },
+            "после конца хода стриминговых строк не осталось",
+        )
+    }
+
+    @Test
+    fun `пустая мысль не создаёт карточку`() {
+        val t = Transcript()
+        t.addUserText("вопрос")
+        t.apply(thought(""))
+
+        assertEquals(listOf(ItemKind.USER), kinds(t))
+    }
+
+    @Test
+    fun `пока работает инструмент, карточка не притворяется думающей`() {
+        val t = Transcript()
+        t.addUserText("вопрос")
+        t.apply(thought("подумаю"))
+        t.apply(tool("t1", ToolStatus.IN_PROGRESS))
+
+        val during = t.snapshot().single { it.kind == ItemKind.THOUGHT }
+        assertFalse(during.streaming, "рассуждение в этот момент молчит, и «…» на нём лишнее")
+
+        t.apply(thought("и ещё подумаю"))
+        assertTrue(t.snapshot().single { it.kind == ItemKind.THOUGHT }.streaming)
+    }
+
+    private companion object {
+        const val SESSION = "20261223_1"
+    }
+}

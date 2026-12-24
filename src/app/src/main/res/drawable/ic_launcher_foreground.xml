@@ -1,0 +1,120 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Летящий гусь — передний план значка.
+
+  Система координат 512x512, арт собран из шести слоёв, снизу вверх: мягкое
+  свечение в проёме, тёмное «перо» под туловищем, верхнее крыло, шея с головой
+  и клювом, поверх шеи — нижнее крыло, и сверху глаз. Порядок важен: светлое
+  нижнее перо проходит ПЕРЕД шеей, поэтому её левый конец не обрывается видимым
+  круглым «плечом», а уходит под перо — стык читается как в референсе.
+
+  Группа scale=0.66 нужна только адаптивной иконке: безопасная зона в ней — круг
+  радиусом 33dp из 54dp, а самый дальний вылет арта (верхний левый угол крыла,
+  118,70 — 231.6 ед. от центра) после масштаба даёт 152.9 ед. = 32.2dp.
+  tools/make_icons.py читает этот масштаб и для старых PNG-иконок (там масок
+  нет) возвращает арт к исходному размеру, иначе значок выходил бы мелко
+  посаженным.
+
+  ic_launcher_monochrome.xml и ic_notification.xml из этого файла генерируются
+  скриптом make_icons.py по android:name путей — руками здесь ничего не дублим.
+-->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="512"
+    android:viewportHeight="512">
+
+    <group
+        android:name="art"
+        android:pivotX="256"
+        android:pivotY="256"
+        android:scaleX="0.66"
+        android:scaleY="0.66">
+
+        <!-- свечение в проёме между крыльями -->
+        <path android:name="glow" android:pathData="M134,120C208,168 274,208 344,230C312,266 226,296 86,336C106,256 120,184 134,120Z">
+            <aapt:attr name="android:fillColor">
+                <gradient
+                    android:type="radial"
+                    android:centerX="240"
+                    android:centerY="252"
+                    android:gradientRadius="168">
+                    <item android:offset="0" android:color="@color/logo_glow_near" />
+                    <item android:offset="0.55" android:color="@color/logo_glow_mid" />
+                    <item android:offset="1" android:color="@color/logo_glow_far" />
+                </gradient>
+            </aapt:attr>
+        </path>
+
+        <!-- тёмное перо под туловищем: тонкий штырь, уходящий влево-вниз -->
+        <path android:name="blade_dark" android:pathData="M100,368C170,352 234,328 292,300C318,288 344,276 360,268C346,286 322,302 296,314C240,340 168,362 100,368Z">
+            <aapt:attr name="android:fillColor">
+                <gradient
+                    android:type="linear"
+                    android:startX="100"
+                    android:startY="368"
+                    android:endX="360"
+                    android:endY="268">
+                    <item android:offset="0" android:color="@color/logo_dark_near" />
+                    <item android:offset="1" android:color="@color/logo_dark_far" />
+                </gradient>
+            </aapt:attr>
+        </path>
+
+        <!-- верхнее крыло: белый гребень, нижняя кромка уходит в тень -->
+        <path android:name="wing" android:pathData="M118,70C178,88 244,124 292,164C318,186 336,208 344,228C316,242 288,258 262,272C214,270 152,186 118,70Z">
+            <aapt:attr name="android:fillColor">
+                <gradient
+                    android:type="linear"
+                    android:startX="196"
+                    android:startY="98"
+                    android:endX="236"
+                    android:endY="276">
+                    <item android:offset="0" android:color="@color/logo_wing_lit" />
+                    <item android:offset="0.40" android:color="@color/logo_wing_mid" />
+                    <item android:offset="0.70" android:color="@color/logo_wing_shade" />
+                    <item android:offset="1" android:color="@color/logo_wing_dark" />
+                </gradient>
+            </aapt:attr>
+        </path>
+
+        <!-- шея, голова и клюв: левое «плечо» округло уходит под крыло -->
+        <path android:name="neck" android:pathData="M380,168C402,172 414,180 422,190C436,198 452,208 462,216C448,221 432,219 418,214C410,222 400,226 390,226C368,232 350,236 338,240C318,250 296,258 276,262C272,250 280,231 300,216C316,198 342,173 380,168Z">
+            <aapt:attr name="android:fillColor">
+                <gradient
+                    android:type="linear"
+                    android:startX="332"
+                    android:startY="168"
+                    android:endX="358"
+                    android:endY="258">
+                    <item android:offset="0" android:color="@color/logo_goose_top" />
+                    <item android:offset="0.6" android:color="@color/logo_goose_mid" />
+                    <item android:offset="1" android:color="@color/logo_goose_bottom" />
+                </gradient>
+            </aapt:attr>
+        </path>
+        <!-- нижнее крыло: широкое перо, острое слева и полное у туловища -->
+        <path android:name="blade" android:pathData="M68,318C136,304 200,278 260,250C296,232 322,222 348,224C338,248 310,270 280,284C216,314 136,326 68,318Z">
+            <aapt:attr name="android:fillColor">
+                <gradient
+                    android:type="linear"
+                    android:startX="72"
+                    android:startY="316"
+                    android:endX="342"
+                    android:endY="228">
+                    <item android:offset="0" android:color="@color/logo_blade_lit" />
+                    <item android:offset="0.45" android:color="@color/logo_blade_mid" />
+                    <item android:offset="1" android:color="@color/logo_blade_end" />
+                </gradient>
+            </aapt:attr>
+        </path>
+
+
+        <!-- глаз -->
+        <path
+            android:name="eye"
+            android:fillColor="@color/logo_eye"
+            android:pathData="M404,187a6,6 0 1,1 0,12a6,6 0 1,1 0,-12Z" />
+    </group>
+</vector>

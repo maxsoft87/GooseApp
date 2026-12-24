@@ -1,0 +1,176 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources xmlns:tools="http://schemas.android.com/tools">
+    <string name="app_name">Goose</string>
+
+    <!-- Общие -->
+    <string name="cancel">Cancel</string>
+    <string name="retry">Retry</string>
+    <string name="delete">Delete</string>
+    <string name="settings">Settings</string>
+    <string name="disconnected">Disconnected</string>
+    <string name="connecting">Connecting…</string>
+    <string name="reconnecting">Reconnecting…</string>
+    <string name="connected">Connected</string>
+
+    <!-- Список сессий -->
+    <string name="sessions_title">Sessions</string>
+    <string name="new_session">New session</string>
+    <string name="sessions_empty">No sessions yet.\nTap + to start one.</string>
+    <string name="open_settings">Open settings</string>
+    <string name="server_not_configured">Server address is not set. Open settings and point the app at your goose serve.</string>
+    <string name="session_untitled">Untitled session</string>
+    <string name="when_yesterday">Yesterday</string>
+    <string name="session_deleted">Session deleted</string>
+    <string name="refresh">Refresh</string>
+
+    <!-- Чат -->
+    <!--
+      Заголовок чата, пока названия нет. Идентификатор сессии goose выглядит как
+      дата («20260101_1»), поэтому показывать его в хедере нельзя — пользователь
+      читает это как «приложение потеряло имя чата».
+    -->
+    <string name="chat_untitled">New chat</string>
+    <string name="scroll_to_bottom">Scroll to the latest messages</string>
+    <string name="hint_message">Message…</string>
+    <string name="send">Send</string>
+    <string name="stop">Stop</string>
+    <string name="thought">Thought process</string>
+    <!--
+      Карточка рассуждений свернута по умолчанию: на один запрос goose выдаёт
+      один блок, и разворачивают его те, кому интересно. Многоточие — признак
+      того, что ход ещё идёт и блок растёт, а не застыл.
+    -->
+    <string name="thought_running">Thought process…</string>
+    <string name="expand_thought">Expand ▾</string>
+    <string name="collapse_thought">Collapse ▴</string>
+    <string name="tool_pending">Waiting</string>
+    <string name="tool_in_progress">Running</string>
+    <string name="tool_completed">Done</string>
+    <string name="tool_failed">Failed</string>
+    <string name="plan">Plan</string>
+    <string name="plan_progress">Plan · %1$d/%2$d</string>
+    <string name="show_details">Details</string>
+    <string name="hide_details">Hide details</string>
+    <string name="turn_cancelled">Stopped</string>
+    <string name="turn_in_progress">A turn is running — stop it first</string>
+    <string name="turn_refusal">Agent refused the request</string>
+    <string name="model">Model</string>
+    <string name="mode">Mode</string>
+    <string name="no_model">Model selector is not offered by this server</string>
+    <string name="no_mode">This server does not offer session modes</string>
+    <string name="context_used">Context: %1$d%% used</string>
+    <string name="cost">Cost: %1$s %2$s</string>
+
+    <!-- Разрешения -->
+    <string name="permission_title">Permission required</string>
+    <string name="permission_body">The agent wants to run “%1$s”</string>
+    <string name="permission_always">Allow always</string>
+    <string name="permission_once">Allow once</string>
+    <string name="permission_deny">Deny once</string>
+    <string name="permission_always_deny">Deny always</string>
+
+    <!-- Настройки -->
+    <string name="settings_title">Settings</string>
+    <string name="settings_connection">Connection</string>
+    <string name="settings_server_url">Server address</string>
+    <string name="settings_server_url_hint">https://192.168.1.10:3000</string>
+    <string name="settings_secret_key">Secret key</string>
+    <string name="settings_secret_key_hint">GOOSE_SERVER__SECRET_KEY</string>
+    <string name="settings_allow_any_cert">Accept self-signed certificates</string>
+    <string name="settings_allow_any_cert_sum" tools:ignore="TypographyDashes">Needed for goose serve --tls with its own certificate</string>
+    <string name="settings_workdir">Working directory on the server</string>
+    <string name="settings_workdir_hint">/home/user/projects</string>
+    <string name="settings_behavior">Behaviour</string>
+    <string name="settings_auto_approve">Auto-approve tool calls</string>
+    <string name="settings_auto_approve_sum">Off: the app asks for every tool</string>
+    <string name="settings_show_tools">Show tool calls</string>
+    <string name="settings_show_tools_sum">Off: tool cards stay out of the thread, the reasoning is kept</string>
+    <string name="settings_keep_alive">Keep the connection open</string>
+    <string name="settings_keep_alive_sum">On: a silent guard holds the link to the server while the screen is locked. Costs a little battery</string>
+    <string name="settings_theme">Theme</string>
+    <string name="theme_system">Follow system</string>
+    <string name="theme_light">Light</string>
+    <string name="theme_dark">Dark</string>
+    <string name="settings_test">Check connection</string>
+    <string name="settings_about">About</string>
+    <string name="settings_battery">Battery optimization</string>
+    <string name="settings_battery_sum">EMUI may freeze background connections; allow Goose to run in background</string>
+    <string name="settings_battery_done">System dialog opened</string>
+    <string name="settings_battery_manual">System screens are closed to third-party apps here. Open System Manager → App launch and allow Goose to run in background</string>
+    <string name="settings_battery_skip">Skip</string>
+    <string name="battery_dialog_title">Do not put Goose to sleep</string>
+    <string name="battery_dialog_text">EMUI wakes background apps rarely, so the link to the server drops as soon as the screen goes off. Allow Goose to run without battery optimization, otherwise an answer can wait tens of minutes.</string>
+    <string name="battery_dialog_open">Allow</string>
+    <string name="settings_server_none">not connected</string>
+    <string name="settings_app_version">Version %1$s · build %2$d · %3$s</string>
+
+    <!-- Проверка соединения -->
+    <string name="probe_ok">Server is reachable (HTTP %1$d)</string>
+    <string name="probe_fail">Cannot reach the server: %1$s</string>
+    <string name="probe_bad_url">Address cannot be parsed</string>
+    <string name="probe_status_path" tools:ignore="Typos">http(s)://host/status answers with “ok”</string>
+
+    <!-- Уведомления -->
+    <string name="notif_channel_name">Finished requests</string>
+    <string name="notif_channel_desc">Tells you when a long answer is ready</string>
+    <string name="notif_done_title">Answer is ready</string>
+    <string name="notif_failed_title">Request failed</string>
+
+    <!-- Страж соединения: foreground-сервис, который не даёт системе уснуть экраном -->
+    <string name="service_channel_name">Live connection</string>
+    <string name="service_channel_desc">Keeps the WebSocket to goose serve open while the screen is locked</string>
+    <string name="service_running_turn">Goose is answering</string>
+    <string name="service_running_permission">Waiting for your approval</string>
+    <string name="service_running_reconnect">Reconnecting to the server</string>
+    <string name="service_running_idle">Listening to the server</string>
+
+    <!-- Ошибки -->
+    <string name="err_no_connection">No connection to the server</string>
+    <string name="err_auth">The server asks for authentication (401). Check the secret key.</string>
+    <string name="err_origin">Server refused the request (403). Check the address and the secret key.</string>
+    <string name="err_no_sessions">This server does not support session listing</string>
+    <string name="err_connection_lost">Connection to the server was lost</string>
+
+    <!-- Удаление сессии -->
+    <string name="delete_session_title">Delete session?</string>
+    <string name="delete_session_body">Session %1$s will be removed on the server. History cannot be restored.</string>
+
+    <!-- Выбор модели и режима -->
+    <string name="choose_model">Choose model</string>
+    <string name="choose_mode">Choose mode</string>
+    <string name="model_changed">Model: %1$s</string>
+    <string name="mode_changed">Mode: %1$s</string>
+    <string name="choose_provider">Choose provider</string>
+    <string name="provider_changed">Provider: %1$s</string>
+    <string name="no_provider">This server does not offer a provider switch</string>
+    <string name="model_single_hint">This provider has one model — switch the provider to see the rest</string>
+    <string name="setting_not_applied">The server kept the previous value: %1$s is not available here</string>
+
+    <!-- Рабочая директория сессии (путь на сервере, не на телефоне) -->
+    <string name="workdir_other">Other path…</string>
+    <string name="workdir_apply">Apply</string>
+    <string name="workdir_changed">Working folder: %1$s</string>
+    <string name="workdir_notice">Chat folder: %1$s</string>
+    <string name="workdir_same">This folder is already set</string>
+    <string name="workdir_empty">Enter a path</string>
+    <string name="workdir_relative">The path must be absolute, like /home/user/project</string>
+    <string name="workdir_not_found">There is no such folder on the server</string>
+    <string name="workdir_no_method">This server cannot change the folder of an open chat. New chats can still start there.</string>
+    <string name="workdir_for_new">Also for new chats</string>
+    <string name="workdir_default_saved">New chats will start in %1$s</string>
+
+    <!-- Вложения -->
+    <string name="attach_file">Attach a file</string>
+    <string name="attach_unsupported">%1$s: unsupported format. Images and text files only.</string>
+    <string name="attach_too_large">%1$s is too large to send</string>
+    <string name="attach_broken">%1$s could not be read</string>
+    <string name="attachment_chip">%1$s · %2$s</string>
+    <string name="attachment_open">Open image</string>
+    <string name="attachment_file_line">📎 %1$s</string>
+    <string name="attachment_remove">Remove attachment %1$s</string>
+
+    <plurals name="attach_limit">
+        <item quantity="one">Up to %1$d file per message</item>
+        <item quantity="other">Up to %1$d files per message</item>
+    </plurals>
+</resources>

@@ -1,0 +1,40 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Палитра значка. Отдельный файл и специально БЕЗ переопределения в
+  values-night/colors.xml: рабочий стол не перекрашивается вместе с темой
+  приложения, гусь всегда тёмный со светлым оперением. Те же значения читает
+  tools/make_icons.py, когда растеризует PNG для старых лаунчеров.
+-->
+<resources>
+    <!-- фон: почти чёрный, светлеет к правому нижнему углу -->
+    <color name="logo_bg_top">#FF101215</color>
+    <color name="logo_bg_mid">#FF16191D</color>
+    <color name="logo_bg_bottom">#FF24272B</color>
+
+    <!-- свечение в проёме между крыльями -->
+    <color name="logo_glow_near">#8C71777F</color>
+    <color name="logo_glow_mid">#42454A52</color>
+    <color name="logo_glow_far">#00101215</color>
+
+    <!-- верхнее крыло: освещённый гребень -> тень на нижней кромке -->
+    <color name="logo_wing_lit">#FFFFFFFF</color>
+    <color name="logo_wing_mid">#FFE1E5E9</color>
+    <color name="logo_wing_shade">#FF7B818A</color>
+    <color name="logo_wing_dark">#FF191C20</color>
+
+    <!-- нижнее крыло: белое на конце, серое к туловищу -->
+    <color name="logo_blade_lit">#FFFFFFFF</color>
+    <color name="logo_blade_mid">#FFE4E7EA</color>
+    <color name="logo_blade_end">#FF90969E</color>
+
+    <!-- тёмное перо под туловищем -->
+    <color name="logo_dark_near">#FF5A606A</color>
+    <color name="logo_dark_far">#FF14171A</color>
+
+    <!-- шея, голова, клюв -->
+    <color name="logo_goose_top">#FFFFFFFF</color>
+    <color name="logo_goose_mid">#FFF2F4F6</color>
+    <color name="logo_goose_bottom">#FFC8CDD3</color>
+
+    <color name="logo_eye">#FF0C0E11</color>
+</resources>

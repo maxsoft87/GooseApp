@@ -1,0 +1,41 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  СГЕНЕРИРОВАНО tools/make_icons.py из ic_launcher_foreground.xml — руками не править.
+
+  Монослой для тематических значков (Android 13+): лаунчер перекрашивает
+  его одним цветом, поэтому градиентов тут нет и быть не может, а глаз
+  вырезан из шеи (evenOdd), иначе он просто исчез бы под перекраской.
+-->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="512"
+    android:viewportHeight="512"
+    android:tint="#FFFFFFFF">
+
+    <group
+        android:name="art"
+        android:pivotX="256"
+        android:pivotY="256"
+        android:scaleX="0.66"
+        android:scaleY="0.66">
+
+        <path
+            android:name="blade_dark"
+            android:fillColor="#FFFFFFFF"
+            android:pathData="M100,368C170,352 234,328 292,300C318,288 344,276 360,268C346,286 322,302 296,314C240,340 168,362 100,368Z" />
+        <path
+            android:name="wing"
+            android:fillColor="#FFFFFFFF"
+            android:pathData="M118,70C178,88 244,124 292,164C318,186 336,208 344,228C316,242 288,258 262,272C214,270 152,186 118,70Z" />
+        <path
+            android:name="neck"
+            android:fillColor="#FFFFFFFF"
+            android:pathData="M380,168C402,172 414,180 422,190C436,198 452,208 462,216C448,221 432,219 418,214C410,222 400,226 390,226C368,232 350,236 338,240C318,250 296,258 276,262C272,250 280,231 300,216C316,198 342,173 380,168Z" />
+        <path
+            android:name="blade"
+            android:fillColor="#FFFFFFFF"
+            android:fillType="evenOdd"
+            android:pathData="M68,318C136,304 200,278 260,250C296,232 322,222 348,224C338,248 310,270 280,284C216,314 136,326 68,318ZM404,187a6,6 0 1,1 0,12a6,6 0 1,1 0,-12Z" />
+    </group>
+</vector>
