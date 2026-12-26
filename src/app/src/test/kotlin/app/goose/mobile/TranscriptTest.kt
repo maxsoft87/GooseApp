@@ -95,6 +95,28 @@ class TranscriptTest {
     }
 
     @Test
+    fun `свёрнутую вручную карточку не раскрывает новый кусок`() {
+        // Зеркало предыдущего теста, и оно про кнопку «Свернуть» внизу блока:
+        // если новый обрывок мысли будет раскрывать карточку, тап по кнопке
+        // посреди хода окажется бесполезным — карточка тут же раскроется сама.
+        val t = Transcript()
+        t.addUserText("вопрос")
+        t.apply(thought("первая мысль"))
+
+        val block = t.snapshot().single { it.kind == ItemKind.THOUGHT }
+        assertTrue(t.toggleExpanded(block.id))
+        assertTrue(t.toggleExpanded(block.id), "повторный тап сворачивает обратно")
+
+        t.apply(thought(", и вторая"))
+        t.apply(agent("ответ"))
+
+        val after = t.snapshot().single { it.kind == ItemKind.THOUGHT }
+        assertEquals(block.id, after.id)
+        assertFalse(after.expanded, "свёрнутое состояние пережило и кусок, и конец хода")
+        assertEquals("первая мысль, и вторая", after.text)
+    }
+
+    @Test
     fun `сообщение пользователя начинает новый блок рассуждений`() {
         val t = Transcript()
         t.addUserText("первый вопрос")

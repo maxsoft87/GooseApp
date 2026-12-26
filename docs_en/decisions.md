@@ -1318,3 +1318,58 @@ transparent background drops the `glow` layer for the same reason the tile
 keeps it. The scale rule the renderer follows — the artwork is sized by its own
 bounding box to about 82% of the tile — is described in the header of
 `tools/make_icons.py`.
+
+
+## 33. A Collapse button at the bottom of the expanded reasoning block
+
+**Request.** "Add a collapse button at the bottom right of the reasoning block,
+in its expanded state."
+
+**Why a separate record and not a line in §30.** §30 decided how many cards one
+request gets and what state they start in. This is a different question: where
+the control lives once a card has been opened. A goose turn of reasoning is not
+two lines — a request that touches tools runs to dozens of them, an expanded
+card covers several screens, and the only button had stayed in the header, which
+is out of view precisely at the moment a person has finished reading.
+
+**What was done.** Below `thoughtText` in `item_thought.xml` there is now a row
+`thoughtFooter` holding the `thoughtCollapse` button:
+
+- `gravity="end"` — pushed to the right edge;
+- visible only while expanded: `bind` sets `VISIBLE`/`GONE` from
+  `item.expanded`. In a collapsed card the row would add 44dp of height for
+  nothing, and collapsed cards are the majority of the feed;
+- tapping it calls exactly the same `onToggleDetails(item)` as tapping the
+  header. The state lives in `Transcript` (`toggleExpanded`), not in the
+  ViewHolder, so the header and the bottom cannot physically disagree;
+- its label is static — `collapse_thought`. It never takes the
+  `expand_thought` string: in the collapsed state it is not visible, and
+  "Expand" at the bottom of a collapsed card would read as a promise to open
+  the wrong block.
+
+**What did not become tappable.** Unlike the header, the parent row and the
+text get no handler: `thoughtText` is selectable (`textIsSelectable`), and a
+near-miss on the button would have cost the selection — and selecting reasoning
+text here is exactly how a path or a command gets copied. Hence
+`minWidth=108dp` and `minHeight=44dp` around 13sp text, with the ripple
+`?attr/selectableItemBackgroundBorderless`: this is a button, not a caption, and
+captions are what fingers miss.
+
+**Test.** `TranscriptTest` gained a mirror of the earlier test — "a manually
+collapsed card is not reopened by a new chunk": expand, collapse, then a new
+`agent_thought_chunk` and the end of the turn arrive, and the card must stay
+collapsed. Without that condition the button at the bottom would be decoration:
+the next piece of thought would open the block back up under the finger.
+
+**What it is not.** It is not auto-collapsing: the card still does not close
+mid-turn or at the end of one (§30) — a person decides to collapse.
+Auto-collapsing on `finishStreaming` would have looked like care, but that is
+the moment people usually read the trace.
+
+**Check.** `make test` — 79 tests, 0 failures, 6 skipped (`:app` — 19, of which
+`TranscriptTest` 10), `make lint` — "ИТОГО: чисто" (clean), the
+`thoughtFooter` and `thoughtCollapse` ids made it into the APK. The layout
+under EMUI — the button's distance from the card edge, the row's behaviour on a
+long word in another locale — has not been looked at on a real phone: there is
+no emulator in the sandbox, which is the same gap as the other entries in
+"not verified on real hardware".

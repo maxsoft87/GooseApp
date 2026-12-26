@@ -68,7 +68,7 @@ Overridable variables: `GRADLE`, `GRADLE_VERSION`, `GRADLE_HOME`, `SDK_DIR`, `BU
 
 ### Versioning
 
-`versionName` is `VERSION` (`1.7.0` by default), bumped by hand for a release
+`versionName` is `VERSION` (`1.8.0` by default), bumped by hand for a release
 worth noticing. `versionCode` is `BUILD_BASE` (100) plus the number of
 commits in HEAD: it must grow on every install, otherwise Android refuses to update
 the app in place. Both, plus
@@ -132,8 +132,8 @@ The in-app flow and the mandatory EMUI battery settings are also in
   AcpClientTest ......... 18   client against MockWebServer/FakeAgent
   LiveGooseTest .........  6   against a live goose (skipped without GOOSE_LIVE=1)
 
-:app  — 18 tests, pure JVM (no Robolectric, no running server)
-  TranscriptTest ........  9   stitching thoughts into one turn block, replay boundaries, collapsed details
+:app  — 19 tests, pure JVM (no Robolectric, no running server)
+  TranscriptTest ........ 10   stitching thoughts into one turn block, replay boundaries, collapsed details
   WorkdirsTest ..........  9   path normalization, short name for the chip, candidate list
 ```
 
@@ -170,10 +170,14 @@ explicitly.
   single block (a paragraph break is inserted between non-adjacent ones), so
   where a request used to produce dozens of fragments there is now one caption,
   "Reasoning". The card starts collapsed and the text is only laid out when
-  expanded — a "Expand"/"Collapse" button in the header, tapping the header does
-  the same. An ellipsis on the caption honestly means "still thinking": it goes
-  away as soon as anything else lands in the feed after the thought
-  ([docs_en/decisions.md §30](docs_en/decisions.md)).
+  expanded — an "Expand"/"Collapse" button sits in the header and tapping the
+  header does the same. While the block is open, "Collapse" is repeated at its
+  bottom right: a turn of reasoning runs to dozens of lines, and someone who
+  has just read them should not have to drag a finger back to the header across
+  the whole screen. An ellipsis on the caption honestly means "still thinking":
+  it goes away as soon as anything else lands in the feed after the thought
+  ([docs_en/decisions.md §30](docs_en/decisions.md) and
+  [§33](docs_en/decisions.md)).
 - **The chat opens on the last message**: `session/load` streams history in
   batches between `ReplayStarted` and `ReplayFinished`, so a "we are already at
   the end" predicate never held on a growing feed and the chat stayed at the

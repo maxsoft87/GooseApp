@@ -2,6 +2,9 @@
 
 **English** · [Русская версия](../docs_ru/roadmap.md)
 
+In 1.8.0 reasoning gets finished where it was read: an expanded reasoning block
+now has a "Collapse" button at its bottom right, so finishing a long turn no
+longer means dragging a finger back up to the header across the whole screen.
 In 1.7.0 the chat learned to move house: under the input field a working
 directory chip appeared — it shows where on the server this chat lives, and moves
 it to another folder without leaving the conversation. The list it opens contains
@@ -16,6 +19,35 @@ its name rather than its identifier, and a "down" button appeared above the
 transcript when the last messages are more than one screen away. The earlier
 1.3.0 story — model selection, the provider chip, the composer, and
 send-equals-stop — still holds. Below is what stayed out of scope, and why.
+
+## Done in 1.8.0
+
+- **"Collapse" at the bottom of an expanded reasoning block.** A turn of
+  reasoning runs to dozens of lines, an expanded card covers several screens, and
+  the only button had lived in the header — out of view exactly when the text has
+  been read. The new `thoughtFooter` row is pushed to the right edge and shown
+  only while expanded: in a collapsed card it would add 44dp of height for
+  nothing, and collapsed cards are the majority of the feed
+  ([decisions.md §33](decisions.md)).
+- **One state behind two buttons.** Tapping the bottom button calls exactly the
+  same `onToggleDetails(item)` as tapping the header; the state lives in
+  `Transcript`, not in the ViewHolder, so the two cannot physically show
+  different things. Its label is static — `collapse_thought`: "Expand" at the
+  bottom of a collapsed card would read as a promise to open the wrong block.
+- **Only the button is tappable.** Unlike the header, the parent row and the text
+  get no handler: `thoughtText` is selectable, and a near-miss on the button would
+  have cost the selection — a path or a command is copied out of the reasoning
+  precisely this way. Hence `minWidth=108dp` and `minHeight=44dp` at 13sp text.
+- **The card is still never collapsed automatically** — neither mid-turn nor at
+  the end of one (§30): auto-collapsing on `finishStreaming` would land exactly on
+  the moment people usually read the reasoning.
+- **Tests: `:app` — 19** (`TranscriptTest` 10 + `WorkdirsTest` 9, pure JVM),
+  `:acp` — 60, executing 73 (six live), lint — zero problems. The new test "a
+  manually collapsed card is not reopened by a new chunk" guards exactly the
+  button: the next piece of thought must not open the block back up under
+  a finger.
+- **Strings: 132 in both locales** — no new ones were needed, `collapse_thought`
+  and `expand_thought` already existed.
 
 ## Done in 1.7.0
 
@@ -279,7 +311,7 @@ rewritten for it.
 
 ## Requires checking on a live phone
 
-The build, the linter and 72 executing tests cannot confirm any of this — it needs
+The build, the linter and 73 executing tests cannot confirm any of this — it needs
 EMUI 15 in your hands:
 
 - **The connection watchdog behind a locked screen.** The mechanics (standby
@@ -387,6 +419,14 @@ EMUI 15 in your hands:
   separate case: expand a card in the middle of a running turn — it must stay
   expanded until the end of the turn and not tug the transcript on any following
   thought fragment.
+- **"Collapse" at the bottom of an expanded block.** Open a long reasoning (several
+  screens): a "Collapse" button must be visible at the bottom right, pushed to the
+  right edge of the card, and tapping it must collapse the block exactly the way
+  tapping the header does. Check three things: in the collapsed state the row with
+  the button is not visible (the card did not grow by 44dp), a tap that misses the
+  button and lands on the text does not collapse the card but selects a word, and
+  the button does not climb over the text scroller or the card border in either
+  the Russian or the English locale.
 - **The ellipsis without deceiving.** The "Reasoning…" label is acceptable only
   while thought fragments are arriving: on a working tool and after the end of the
   turn there must be no ellipsis. And the other way round — while it is reasoning,

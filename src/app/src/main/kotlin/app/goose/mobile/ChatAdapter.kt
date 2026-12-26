@@ -166,9 +166,14 @@ class ChatAdapter(
             binding.thoughtToggle.setText(
                 if (item.expanded) R.string.collapse_thought else R.string.expand_thought,
             )
+            // Кнопка внизу — не второй переключатель «развернуть/свернуть», а
+            // только «свернуть»: в свёрнутом состоянии её не видно, поэтому
+            // текст у неё неподвижный и expand-строку она не получает.
+            binding.thoughtFooter.visibility = if (item.expanded) View.VISIBLE else View.GONE
             val toggle = View.OnClickListener { onToggleDetails(item) }
             binding.thoughtToggle.setOnClickListener(toggle)
             binding.thoughtHeader.setOnClickListener(toggle)
+            binding.thoughtCollapse.setOnClickListener(toggle)
         }
     }
 

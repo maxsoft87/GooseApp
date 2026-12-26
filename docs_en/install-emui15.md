@@ -39,7 +39,7 @@ adb install -r out/goose-mobile-*-release.apk
 ```
 
 `-r` installs over an existing installation; data and settings are kept. The file
-name is self-explanatory: version, build number (`b101` — the `versionCode`) and a
+name is self-explanatory: version, build number (`b104` — the `versionCode`) and a
 short SHA. Android refuses to update an app when the new APK's `versionCode` is not
 greater than the installed one — which is why the number is computed at build time:
 `BUILD_BASE` from the `Makefile` plus the commits on top of it. If you are
@@ -47,7 +47,7 @@ installing an artifact older than what is already on the phone, you need
 `adb install -r -d`.
 
 Which build is actually on the phone is shown at the bottom of the **Settings**
-screen ("Version 1.7.0 · build 101 · <sha>"), or:
+screen ("Version 1.8.0 · build 104 · <sha>"), or:
 
 ```bash
 adb shell dumpsys package app.goose.mobile | grep versionName
@@ -69,7 +69,7 @@ your own distribution.
 | `http://<distribution-address>/goose-mobile/<file>` | plain HTTP on the same directory | always; there is no TLS, but there is no browser blocking either |
 
 That is, a link to a build looks like this:
-`http://<distribution-address>/goose-mobile/goose-mobile-1.7.0-b<build>-<sha>-release.apk`.
+`http://<distribution-address>/goose-mobile/goose-mobile-1.8.0-b<build>-<sha>-release.apk`.
 The address points not at the app but at the web server that serves the directory
 with builds; if the host changes its address or port, only that has to change —
 the file names stay as they were. The port comes from the range that is forwarded

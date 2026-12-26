@@ -15,7 +15,9 @@
     <!--
       Шапка карточки. Кнопка «Развернуть» — не единственный обработчик: вся
       шапка тапается, потому что на узком экране попасть в текст кнопки
-      размером 13sp неудобно, а рядом с ней больше ничего нет.
+      размером 13sp неудобно, а рядом с ней больше ничего нет. В развернутом
+      состоянии «Свернуть» повторяется внизу карточки (thoughtFooter) — сюда,
+      к началу текста, возвращаться не за чем.
     -->
     <LinearLayout
         android:id="@+id/thoughtHeader"
@@ -65,4 +67,42 @@
         android:visibility="gone"
         tools:text="Проверю сначала логи сервиса."
         tools:visibility="visible" />
+
+    <!--
+      «Свернуть» внизу. Рассуждение одного хода — это десятки строк, и когда его
+      дочитали, тащить палец обратно к шапке через весь экран незачем. Строка
+      живёт только в развернутом состоянии: в свёрнутой карточке она встала бы
+      под двухстрочной шапкой и удвоила бы высоту без всякой пользы.
+
+      Тапится только сама кнопка, не строка и не текст: текст выделяемый, и
+      промах по кнопке стоил бы потерянного выделения — того самого, которое
+      здесь и делают. Отсюда же minWidth и minHeight: поле 13sp пальцем не
+      попасть.
+    -->
+    <LinearLayout
+        android:id="@+id/thoughtFooter"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:gravity="end"
+        android:orientation="horizontal"
+        android:visibility="gone"
+        tools:visibility="visible">
+
+        <TextView
+            android:id="@+id/thoughtCollapse"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="2dp"
+            android:background="?attr/selectableItemBackgroundBorderless"
+            android:gravity="center"
+            android:minWidth="108dp"
+            android:minHeight="44dp"
+            android:paddingStart="12dp"
+            android:paddingEnd="12dp"
+            android:text="@string/collapse_thought"
+            android:textColor="@color/primary"
+            android:textSize="13sp"
+            android:textStyle="bold"
+            tools:text="Свернуть ▴" />
+    </LinearLayout>
 </LinearLayout>
