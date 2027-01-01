@@ -239,8 +239,9 @@ What the run showed, and what follows from it for the client:
 - **A second `prompt` into a session with an active run does not go through.**
   The answer comes in 0.0 s: `-32602 Invalid params`, and in `data` —
   `session already has active run \`run_…\`; use _goose/unstable/session/steer`.
-  The client relies on this: the composer is closed before sending, and the error
-  text is translated in `explainDrop` in case of a race.
+  The client relies on this: it refuses before sending and says that another client
+  is running the chat, while the text stays in the field; the error wording is
+  translated in `explainDrop` in case of a race.
 
 Neither the stable part nor unstable has a filesystem listing:
 `_goose/unstable/tools/list` returns the agent's tools (46 KB of JSON on

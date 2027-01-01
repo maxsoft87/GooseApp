@@ -85,7 +85,8 @@ send-equals-stop — still holds. Below is what stayed out of scope, and why.
   live: a second client cancelled the first client's job and that one got
   `stopReason: cancelled`), which is why it is a button and not an automation; after
   it the feed gets a `watch_stop_notice`. While a foreign run arrives from the
-  server the composer is closed: a second `prompt` into a session with an active run
+  server, sending is refused before the request goes out and the text stays in the
+  field: a second `prompt` into a session with an active run
   the server cuts off in 0.0 s (`-32602 … session already has active run`), and the
   error text is translated in `explainDrop` in case of a race.
 - **Minor trouble no longer silences the polling.** The watcher gives up only on

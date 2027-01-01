@@ -1758,11 +1758,12 @@ client's job and that one got `stopReason: cancelled`. A client has no right to
 silently cancel somebody else's work, so this is a button and not an automation;
 after a press the feed gets a `watch_stop_notice`.
 
-**While a foreign run is going, the composer is blocked.** A message cannot be sent
-into a session with an active run — the server answers
-`-32602 Invalid params / session already has active run \`run_…\`; use
-_goose/unstable/session/steer` in 0.0 s. The client does not wait for that answer:
-the composer is closed in advance, and the error text is translated in
+**While a foreign run is going, sending does not go out.** A message cannot be sent
+into a session with an active run: the server answers `-32602 Invalid params`, puts
+`session already has active run` in `data` and advises using
+`_goose/unstable/session/steer` — in 0.0 s. The client does not wait for that
+answer: `send()` refuses on its own and says what is in the way, and the text stays
+in the field, so nothing has to be typed again; the error wording is translated in
 `explainDrop` in case of a race (the foreign run started in the very second we
 pressed send). `_goose/unstable/session/steer` was deliberately **not**
 implemented: its parameter shape is not documented, it requires an `expectedRunId`

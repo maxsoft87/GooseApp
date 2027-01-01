@@ -126,14 +126,14 @@ The in-app flow and the mandatory EMUI battery settings are also in
 ## Tests
 
 ```
-:acp  — 60 tests (54 always run, 6 live ones only with GOOSE_LIVE=1)
+:acp  — 68 tests (62 always run, 6 live ones only with GOOSE_LIVE=1)
   Iso8601Test ...........  8   date parser (our own, no java.time)
-  ProtocolDecodeTest .... 28   ACP frame decoding, image block shape
-  AcpClientTest ......... 18   client against MockWebServer/FakeAgent
+  ProtocolDecodeTest .... 31   ACP frame decoding, image block shape
+  AcpClientTest ......... 23   client against MockWebServer/FakeAgent
   LiveGooseTest .........  6   against a live goose (skipped without GOOSE_LIVE=1)
 
-:app  — 30 tests, pure JVM (no Robolectric, no running server)
-  TranscriptTest ........ 15   stitching thoughts into one turn block, replay boundaries, rewinding the feed
+:app  — 33 tests, pure JVM (no Robolectric, no running server)
+  TranscriptTest ........ 18   merging thoughts into one turn block, replay borders, feed rollback
   ChatLinksTest .........  6   link normalization: schemes, wrappers, a port inside the address
   WorkdirsTest ..........  9   path normalization, short name for the chip, candidate list
 ```
@@ -157,7 +157,9 @@ explicitly.
 ## Features
 
 - **Sessions**: list, create, open, delete, close; sorted by last-modified date,
-  pull-to-refresh.
+  pull-to-refresh. The list walks every page of `session/list`: the server hands
+  out 50 chats plus a cursor, and a chat that missed the first page looked like a
+  chat with no history.
 - **Chat**: markdown answers, streaming chunks, agent "thoughts", plan with
   progress, token and cost counters. Tool calls are hidden by default (the
   "Show tools" switch in settings) — on a narrow screen they eat a screenful per
@@ -218,6 +220,24 @@ explicitly.
   after that succeeds does the local feed shrink. Keeping the old wording next to
   the new one is not an option, so "could not rewind" means "did not send"
   ([docs_en/decisions.md §36](docs_en/decisions.md)).
+- **A run started on another client is visible.** Start a task on the desktop and
+  the phone shows its progress and that the server's feed has moved ahead. There
+  is no subscription in the protocol: the server does not fan `session/update` out
+  to a second connection on the same session, and `session/live` does not exist.
+  So the client polls `_goose/unstable/session/info` — `_meta.messageCount`
+  answers "did the feed change", `_meta.goose.activeRunId` answers "is somebody
+  else's run going". The cadence is 4 s for the first tick, 4 s while a foreign run
+  is in progress, 25 s at rest. Above the input field there is a strip with a
+  record counter, and where an automatic reload would not be safe it offers a
+  "Refresh" button ([docs_en/decisions.md §39](docs_en/decisions.md)).
+- **A big chat opens.** The history is replayed into a draft and swapped in once
+  instead of redrawing the feed on every chunk; a card is looked up in the last 64
+  positions instead of scanning the whole chat; a tool body is cut at 8 000
+  characters with an honest "N characters in total" marker, reasoning at 30 000;
+  the manifest asks for `largeHeap`. The automatic reload leaves histories longer
+  than 3 000 records alone — a threshold taken from a live distribution where the
+  median is 84.5 and the maximum 36 486
+  ([docs_en/decisions.md §38](docs_en/decisions.md)).
 - **A live connection behind a locked screen**: the foreground watchdog holds the
   WebSocket both during a turn (wake lock + Wi-Fi lock, the CPU does not sleep)
   and in standby (Wi-Fi lock + alarm pulses, the CPU sleeps between checks). The
@@ -263,7 +283,10 @@ explicitly.
   chats" action ([docs_en/acp-protocol.md](docs_en/acp-protocol.md), [decisions.md §31](docs_en/decisions.md)).
 - **A send button that turns into stop**: one round button on the right. While no
   turn is running it is ↑ (`primary`), during a turn a square (`danger`), and a
-  tap cancels via `session/cancel`; a repeated send is rejected with a hint.
+  tap cancels via `session/cancel`; a repeated send is rejected with a hint. Only
+  a person presses stop: `session/cancel` drops somebody else's run too, so during
+  a task driven from another client the round button does nothing on its own, the
+  input field is closed, and "Stop" moves to the strip above it.
 - **Slash commands**: chips and autocompletion from `available_commands_update`.
 - **Permissions**: a modal prompt on `session/request_permission`, with an
   "auto-approve" option in settings.
