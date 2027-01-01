@@ -1,0 +1,47 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Правка своего сообщения. Поле многострочное: сообщения в чат пишут абзацами,
+  и однострочное поле заставило бы править текст, который в него не влез.
+
+  Предупреждение внизу — часть диалога, а не сообщение после него: правка
+  откатывает чат к этому сообщению, и узнать об этом человек должен до
+  нажатия «Отправить», а не по исчезнувшим ответам.
+-->
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
+    android:layout_width="match_parent"
+    android:layout_height="wrap_content"
+    android:orientation="vertical"
+    android:paddingLeft="24dp"
+    android:paddingTop="8dp"
+    android:paddingRight="24dp">
+
+    <com.google.android.material.textfield.TextInputLayout
+        android:id="@+id/editMessageInputLayout"
+        style="@style/Widget.Goose.Input"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:hint="@string/edit_message_hint">
+
+        <com.google.android.material.textfield.TextInputEditText
+            android:id="@+id/editMessageInput"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:gravity="top|start"
+            android:imeOptions="actionDone"
+            android:importantForAutofill="no"
+            android:inputType="textCapSentences|textMultiLine"
+            android:maxLines="8"
+            android:minLines="3"
+            android:scrollbars="vertical" />
+    </com.google.android.material.textfield.TextInputLayout>
+
+    <TextView
+        android:id="@+id/editMessageWarning"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="10dp"
+        android:text="@string/edit_message_warning"
+        android:textColor="@color/text_muted"
+        android:textSize="13sp" />
+</LinearLayout>

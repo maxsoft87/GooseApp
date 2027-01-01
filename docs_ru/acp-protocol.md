@@ -90,7 +90,7 @@ ACP — это JSON-RPC 2.0 поверх HTTP/WebSocket. Сервер отдаё
 | `initialize` | `initialize()` | 15 с | см. рукопожатие |
 | `authenticate` | `authenticate(methodId, env)` | 30 с | `env` — пару ключ/значение, обычно пусто |
 | `session/new` | `newSession(cwd)` | | возвращает `sessionId` + снимок |
-| `session/load` | `loadSession(id, cwd)` | | переигрывает историю |
+| `session/load` | `loadSession(id, cwd)` | | переигрывает историю, причём **до** ответа — см. ниже |
 | `session/list` | `listSessions(cwd?, cursor?)` | | постранично, см. ниже |
 | `session/delete` | `deleteSession(id)` | | |
 | `session/close` | `closeSession(id)` | notification | ответа нет |
@@ -100,6 +100,8 @@ ACP — это JSON-RPC 2.0 поверх HTTP/WebSocket. Сервер отдаё
 | `session/set_config_option` | `setConfigOption` / `setConfigBool` | | скаляр в `value`, см. «Настройки сессии» |
 | `_goose/unstable/session/info` | `sessionWorkingDir(id)` | 30 с | `cwd` сессии по мнению сервера, см. ниже |
 | `_goose/unstable/session/working-dir/update` | `updateWorkingDir(id, dir)` | 30 с | смена рабочей директории живой сессии |
+| `_goose/unstable/session/export` | `userMessageMarks(id)` | 30 с | JSON сессии строкой, см. «Экспорт и откат истории» |
+| `_goose/unstable/session/conversation/truncate` | `truncateConversation(id, from)` | 30 с | удаляет записи с `created >= from` |
 | *(любой)* | `rawRequest(method, params, timeoutMs)` | переопределяемый | для всего остального |
 
 `session/prompt` идёт с `timeoutMs = null` намеренно: ход агента с инструментами
@@ -207,6 +209,75 @@ image-блока присылает `type: "image"` без поля `data` (ил
 `_goose/unstable/tools/list` отдаёт инструменты агента (46 КБ JSON на 1.64.0), а
 не содержимое папок. Метода «показать каталог» в ACP нет вовсе — см.
 [decisions.md §31](decisions.md), почему клиент из-за этого не ходит по серверу.
+
+### Экспорт и откат истории: `session/export` и `conversation/truncate`
+
+Нужны для правки собственного сообщения (§36): чтобы переиграть ход заново, надо
+удалить из истории старый вопрос и всё, что было после него. Оба метода из
+`_goose/unstable/`, промерены живым goose 1.65.0.
+
+| Метод | params | Успешный ответ |
+|---|---|---|
+| `_goose/unstable/session/export` | `{"sessionId": …}` | `{"data": "<JSON сессии строкой>"}` |
+| `_goose/unstable/session/conversation/truncate` | `{"sessionId": …, "truncateFrom": <unix seconds>}` | `{}` |
+
+Два места, где легко ошибиться:
+
+- `export` отвечает **строкой**, а не объектом: `data` надо парсить вторично.
+  Внутри — `conversation`, массив записей с ключами `content`, `created`, `id`,
+  `metadata`, `role`.
+- `truncateFrom` — это `created` из той же записи, то есть **секунды**, а не
+  миллисекунды и не id. Сервер удаляет записи с `created >= truncateFrom`
+  (замер: 9 записей → `truncate(1798762215)` → 6, первые два хода целы).
+
+`metadata` различает реплики, которые на вид одинаковые:
+
+| Кто | `metadata` |
+|---|---|
+| настоящий вопрос пользователя | `{"userVisible": true, "agentVisible": true}` |
+| инжектированный `<turn-context>` | `{"userVisible": false, "agentVisible": true, "turnContext": true}` |
+| ответ ассистента | `{"userVisible": true, "agentVisible": true, "inference": …, "usage": …}` |
+
+Отсюда правило, по которому клиент считает «вопросы»: `role == "user"` **и**
+`userVisible != false`, и первым `content`-блоком идёт `type == "text"`. Без
+фильтра `userVisible` счётчик вопросов разъехался бы с экраном на каждом ходе:
+`<turn-context>` сервер пишет как реплику пользователя.
+
+Гранулярность отката — секунда. Если прежний ответ агента попал в ту же секунду,
+что и правленный вопрос, он удалён вместе с ним; гранулярнее нечем — `created` у
+записей целочисленный.
+
+### `session/load` переигрывает историю ДО ответа
+
+Факт, на котором мы обожглись и который стоит знать всякому, кто пишет к goose
+транспорт: весь реплей приезжает **до** ответа на сам `session/load`. Типичный
+цикл ожидания
+
+```python
+while True:
+    msg = recv()
+    if msg["id"] == mid:
+        return msg          # уведомления мимо
+```
+
+молча выбрасывает реплей, и выглядит это ровно как «сервер ничего не
+переигрывает». Прогон с collects-подходом (сохраняем всё, что не ответ) на сессии
+из двух ходов:
+
+```
+до ответа прилетело:   6   # 2×user_message_chunk, 2×agent_thought_chunk, 2×agent_message_chunk
+после ответа прилетело: 2   # usage_update, available_commands_update
+ключи ответа load:      ['modes', 'configOptions', '_meta']
+```
+
+Практические следствия: слушатель `session/update` обязан быть подключён **до**
+вызова `session/load`, а ответ не является границей, после которой можно
+«считать, что история загрузилась» — её надо считать по пришедшим чанкам.
+
+Второй прогон, уже на сессии, у которой откатом срезали хвост: реплей отдаёт
+ровно оставшиеся записи (6 записей → 2+2+2 чанка). То есть `truncate` не ломает
+повторное открытие чата — важно для §29 («чат открывается на последнем
+сообщении») и для правки из §36.
 
 ## Настройки сессии: `session/set_config_option`
 

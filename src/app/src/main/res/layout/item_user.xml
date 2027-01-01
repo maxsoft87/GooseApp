@@ -50,4 +50,48 @@
         android:textIsSelectable="true"
         android:textSize="16sp"
         tools:text="Проверь, пожалуйста, этот скриншот" />
+
+    <!--
+      Подпись правки. «Изменено» слева, чтобы правленое сообщение было видно
+      сразу: после отправки старый вариант исчезает, и без метки человек не
+      вспомнил бы, какой вопрос он переформулировал.
+
+      «Изменить» — кнопка, а не жест по пузырю: длинное нажатие в пузыре занято
+      выделением текста, и отдать его означало бы лишить возможности скопировать
+      собственный вопрос. Отсюда же minHeight 36dp и отступы у мелкого текста.
+    -->
+    <LinearLayout
+        android:id="@+id/userFoot"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_gravity="end"
+        android:layout_marginTop="2dp"
+        android:gravity="center_vertical"
+        android:orientation="horizontal">
+
+        <TextView
+            android:id="@+id/bubbleEdited"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:text="@string/message_edited"
+            android:textColor="@color/text_muted"
+            android:textSize="12sp"
+            android:visibility="gone"
+            tools:visibility="visible" />
+
+        <TextView
+            android:id="@+id/editAction"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginStart="8dp"
+            android:background="?attr/selectableItemBackgroundBorderless"
+            android:gravity="center"
+            android:minHeight="36dp"
+            android:paddingStart="8dp"
+            android:paddingEnd="8dp"
+            android:text="@string/edit_message"
+            android:textColor="@color/primary"
+            android:textSize="13sp"
+            android:textStyle="bold" />
+    </LinearLayout>
 </LinearLayout>

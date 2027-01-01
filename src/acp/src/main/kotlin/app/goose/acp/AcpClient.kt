@@ -37,9 +37,11 @@ data class LinkInfo(
 /**
  * Клиент Agent Client Protocol поверх [AcpTransport].
  *
- * Реализован только стандартный ACP v1 — goose-специфичные методы
- * (`_goose/unstable/…`) намеренно не трогаем, чтобы клиент не ломался об
- * обновления сервера.
+ * Реализован стандартный ACP v1, плюс немного goose-методов из семейства
+ * `_goose/unstable/…`: смена рабочей директории, сведения о сессии, экспорт
+ * истории и её откат ради правки сообщения. Каждый из них завязан на ответ
+ * сервера, а не на capabilities (goose их не объявляет), поэтому держим их
+ * отдельно и по одному, чтобы обновление сервера не ломало основной путь.
  *
  * Порядок работы: [start] → дождаться [LinkInfo.ready] → [newSession] или
  * [loadSession] → [prompt]. События прилетают в [events].
@@ -472,6 +474,71 @@ class AcpClient(
             timeoutMs = defaultTimeoutMs,
         ) as? JsonObject ?: return null
         return result.obj("session")?.str("cwd")?.takeIf { it.isNotBlank() }
+    }
+
+    /**
+     * Отметки реплик пользователя из серверной истории
+     * (`_goose/unstable/session/export`).
+     *
+     * Export кладёт в `data` строку с полной записью сессии, и внутри неё
+     * `conversation` — массив записей `{id, role, created, content, metadata}`,
+     * где `created` те же unix-секунды, которыми сервер режет историю.
+     *
+     * Служебные user-записи отбрасываем: goose пишет `<turn-context>…` с
+     * `metadata.userVisible = false`, и их в ленте нет. Порядок оставшихся ровно
+     * такой, какой пользователь видит, поэтому k-я отметка соответствует k-му
+     * сообщению пользователя в транскрипте приложения.
+     *
+     * Пустой список — сервер метода не знает или история не читается: правка
+     * тогда уходит как новое сообщение, и мы честно об этом говорим.
+     */
+    suspend fun userMessageMarks(sessionId: String): List<UserMark> {
+        val result = call(
+            "_goose/unstable/session/export",
+            buildJsonObject { put("sessionId", sessionId) },
+            timeoutMs = defaultTimeoutMs,
+        ) as? JsonObject ?: return emptyList()
+        val raw = result.str("data") ?: return emptyList()
+        val conversation = runCatching { AcpJson.parseToJsonElement(raw) as? JsonObject }
+            .getOrNull()?.arr("conversation") ?: return emptyList()
+        return conversation.filterIsInstance<JsonObject>().mapNotNull { entry ->
+            if (entry.str("role") != "user") return@mapNotNull null
+            if (entry.obj("metadata")?.boolValue("userVisible") == false) return@mapNotNull null
+            val text = (entry.arr("content") ?: JsonArray(emptyList()))
+                .filterIsInstance<JsonObject>()
+                .firstOrNull { it.str("type") == "text" }
+                ?.str("text") ?: return@mapNotNull null
+            UserMark(createdAt = entry.longValue("created") ?: return@mapNotNull null, text = text)
+        }
+    }
+
+    /**
+     * Забыть серверную историю начиная с `fromUnixSeconds`
+     * (`_goose/unstable/session/conversation/truncate`).
+     *
+     * Это опора правки сообщения: без отката агент отвечал бы, помня то, что
+     * пользователь уже убрал из чата.
+     *
+     * `truncateFrom` — не индекс и не id, а unix-секунды: замерено на goose
+     * 1.65.0 на трёх ходах с метками 1798762166 / 1798762204 / 1798762215 —
+     * после `truncate(1798762215)` из девяти записей истории осталось шесть, то
+     * есть удаляются записи с `created >= truncateFrom`, а первые два хода
+     * остаются на месте.
+     *
+     * Шаг — секунда, и это поле сервера, а не наша экономия: если ответ агента
+     * уложился в ту же секунду, что и правый вопрос, он уйдёт вместе с ним.
+     * Отсюда порядок вызова: сначала [userMessageMarks] и сверка текста, и только
+     * потом truncate.
+     */
+    suspend fun truncateConversation(sessionId: String, fromUnixSeconds: Long) {
+        call(
+            "_goose/unstable/session/conversation/truncate",
+            buildJsonObject {
+                put("sessionId", sessionId)
+                put("truncateFrom", fromUnixSeconds)
+            },
+            timeoutMs = defaultTimeoutMs,
+        )
     }
 
     suspend fun deleteSession(sessionId: String) {

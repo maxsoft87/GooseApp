@@ -17,7 +17,7 @@ The server comes from the goose project of the
 repository holds the phone side only: it does not build, bundle or fork the
 server, and the app is useless without one running somewhere else.
 
-Verified against a live **goose 1.64.0** (agentInfo `goose v1.64.0`).
+Verified against a live **goose 1.64.0–1.65.0** (agentInfo `goose v1.65.0`): the 1.9.0 protocol work was measured against 1.65.0.
 
 ```
 Phone (EMUI 15 / Android 12)               Server
@@ -68,7 +68,7 @@ Overridable variables: `GRADLE`, `GRADLE_VERSION`, `GRADLE_HOME`, `SDK_DIR`, `BU
 
 ### Versioning
 
-`versionName` is `VERSION` (`1.8.0` by default), bumped by hand for a release
+`versionName` is `VERSION` (`1.9.0` by default), bumped by hand for a release
 worth noticing. `versionCode` is `BUILD_BASE` (100) plus the number of
 commits in HEAD: it must grow on every install, otherwise Android refuses to update
 the app in place. Both, plus
@@ -132,8 +132,9 @@ The in-app flow and the mandatory EMUI battery settings are also in
   AcpClientTest ......... 18   client against MockWebServer/FakeAgent
   LiveGooseTest .........  6   against a live goose (skipped without GOOSE_LIVE=1)
 
-:app  — 19 tests, pure JVM (no Robolectric, no running server)
-  TranscriptTest ........ 10   stitching thoughts into one turn block, replay boundaries, collapsed details
+:app  — 30 tests, pure JVM (no Robolectric, no running server)
+  TranscriptTest ........ 15   stitching thoughts into one turn block, replay boundaries, rewinding the feed
+  ChatLinksTest .........  6   link normalization: schemes, wrappers, a port inside the address
   WorkdirsTest ..........  9   path normalization, short name for the chip, candidate list
 ```
 
@@ -193,6 +194,30 @@ explicitly.
   updates. Tapping the button restores sticking; while the feed is being pulled
   to the edge the button does not flicker
   ([docs_en/decisions.md §28](docs_en/decisions.md)).
+- **Links in the text open the browser** — in the agent's answers and in our own
+  messages (there the app adds linkification itself). For a long time the span was
+  in the text but the tap was not: every text block in the feed is selectable, and
+  selectable text lives on `ArrowKeyMovementMethod`, which does not notice
+  `ClickableSpan`. The tap is caught by an `OnTouchListener` — it runs before
+  `TextView.onTouchEvent`, so it interferes with neither selection nor scrolling.
+  A bare address gets `https://`, but only against a closed list of schemes;
+  wrappers (`(…)`, `«…»`, a trailing dot) are stripped from both ends. With no
+  browser installed the address goes to the clipboard and the app says so
+  ([docs_en/decisions.md §34](docs_en/decisions.md)).
+- **The feed can be scrolled while the agent works.** The "follow the bottom"
+  decision used to trigger on the last card merely being visible — and that card
+  grows mid-turn, so scrolling inside it pulled you straight back down. Now
+  sticking applies only while the list is idle (`scrollState == IDLE`) and re-arms
+  only when the bottom cannot be reached any further; scroll up and the agent
+  keeps writing without moving you ([docs_en/decisions.md §35](docs_en/decisions.md)).
+- **Edit your own message and re-run it.** Under a question bubble there is an
+  "Edit" button: you fix the text in a dialog and it goes back to the server.
+  Before sending, the tail of the history is rewound —
+  `_goose/unstable/session/export` hands back the question marks,
+  `conversation/truncate` cuts everything from that question onwards, and only
+  after that succeeds does the local feed shrink. Keeping the old wording next to
+  the new one is not an option, so "could not rewind" means "did not send"
+  ([docs_en/decisions.md §36](docs_en/decisions.md)).
 - **A live connection behind a locked screen**: the foreground watchdog holds the
   WebSocket both during a turn (wake lock + Wi-Fi lock, the CPU does not sleep)
   and in standby (Wi-Fi lock + alarm pulses, the CPU sleeps between checks). The

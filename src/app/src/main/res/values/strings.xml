@@ -171,6 +171,18 @@
     <string name="attachment_file_line">📎 %1$s</string>
     <string name="attachment_remove">Remove attachment %1$s</string>
 
+    <!-- Правка своего сообщения и ссылки в тексте чата. -->
+    <string name="edit_message">Edit</string>
+    <string name="edit_message_title">Edit message</string>
+    <string name="edit_message_hint">Message text</string>
+    <string name="edit_message_warning">On send the chat rewinds to this message: everything below it is removed and the agent answers the edited text.</string>
+    <string name="edit_send">Resend</string>
+    <string name="edit_empty">The message is empty</string>
+    <string name="edit_wait_turn">The turn is still running — stop it first</string>
+    <string name="edit_history_kept">The server did not rewind the conversation: the edit goes as a new message, earlier answers stay in context</string>
+    <string name="message_edited">edited</string>
+    <string name="link_no_browser">No app can open this link — the address was copied</string>
+
     <plurals name="attach_limit">
         <item quantity="one">Up to %1$d file per message</item>
         <item quantity="other">Up to %1$d files per message</item>

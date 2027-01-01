@@ -2,6 +2,13 @@
 
 **English** · [Русская версия](../docs_ru/roadmap.md)
 
+In 1.9.0 the chat stopped behaving on its own while the agent works. Links in the
+transcript finally open the browser — the span was always there in the text, but
+nothing was listening for the click on it. The feed no longer sticks to the last
+message during an agent turn: you can scroll up and read while the agent keeps
+writing beside you. Your own message can now be edited: an "Edit" button sits
+under the bubble, the edited text goes back to the server, and the tail of the
+history is honestly rewound first.
 In 1.8.0 reasoning gets finished where it was read: an expanded reasoning block
 now has a "Collapse" button at its bottom right, so finishing a long turn no
 longer means dragging a finger back up to the header across the whole screen.
@@ -20,6 +27,67 @@ transcript when the last messages are more than one screen away. The earlier
 1.3.0 story — model selection, the provider chip, the composer, and
 send-equals-stop — still holds. Below is what stayed out of scope, and why.
 
+## Done in 1.9.0
+
+- **Links in the transcript open the browser.** The cause was neither permissions
+  nor markdown: `URLSpan` has been in the text from the start, but every text
+  block in the feed is `textIsSelectable="true"`, which means
+  `ArrowKeyMovementMethod`, and that movement method ignores `ClickableSpan`.
+  Tapping a link only ever worked from the notification, where it was wired
+  separately. Fixed with an `OnTouchListener`: it runs before
+  `TextView.onTouchEvent`, so it sees the tap on a span without cancelling text
+  selection ([decisions.md §34](decisions.md)).
+- **Why not `LinkMovementMethod`.** It turns links on at the price of selection:
+  people copy text out of the transcript (a path, a command, an error), and losing
+  that for the sake of links is a bad trade. The second rejected route was a
+  custom movement method on top of `ArrowKeyMovementMethod`: its delegation chain
+  in AOSP makes an override either dead code or recursion.
+- **The link gets tidied up first.** `ChatLinks.normalize` strips wrappers from
+  both ends (`(https://…).`, `«https://…»`) and prepends `https://` to a bare
+  address — but only against a closed list of schemes (`http`, `https`, `mailto`,
+  `tel`). Without the list, `example.com:8080/ui` counted as "has a scheme" (per
+  RFC it really is one syntactically) and reached the browser broken. A trailing
+  bracket is stripped only on the right; bracket balancing is deliberately not
+  attempted.
+- **No browser is not silence.** `openLink` starts `ACTION_VIEW` with
+  `FLAG_ACTIVITY_NEW_TASK`, and on `ActivityNotFoundException` it puts the address
+  on the clipboard and says so (`link_no_browser`). Deliberately left as plain
+  text: `thoughtText`, `toolDetails` and `errorText` — they hold no links anyway,
+  and linkifying reasoning would fight selection.
+- **The feed no longer sticks during a turn.** The decision to "follow the
+  bottom" used to be `stickToBottom || isFollowing()`, and `isFollowing()` means
+  "the last item is visible" — which is true exactly when the last (tall and
+  growing) card is on screen. So scrolling inside that very card pulled you back
+  down, every 90 ms. Now `follow = stickToBottom && scrollState == IDLE`,
+  `isFollowing()` is deleted, and sticking re-arms only when, at idle, it becomes
+  clear that the bottom cannot be reached further (`!canScrollVertically(1)`)
+  ([decisions.md §35](decisions.md)).
+- **The "down" button stays necessary for the same reason.** If the feed can stop
+  in the middle of a turn, getting back to the live text is a manual move — that
+  is what the arrow from 1.5.0 is for.
+- **Editing your own message and re-running it.** Under a question bubble there is
+  an "Edit" button (not a long press: that gesture already owns the context menu).
+  The dialog is prefilled with the original text and warns that the tail of the
+  conversation will be removed. The order is deliberately "server first, feed
+  second": `_goose/unstable/session/export` fetches the question marks, the texts
+  are cross-checked against `composePromptText`, only then
+  `conversation/truncate` runs on that question's `created` (UNIX seconds), and
+  only after it succeeds does the local feed shrink and the message go out again.
+  If the server did not rewind, the feed stays honest and says so
+  (`edit_history_kept`) ([decisions.md §36](decisions.md)).
+- **What the edit honestly does not promise.** The "edited" flag lives only in this
+  app session — the protocol has nowhere to store it. The rewind granularity is
+  one second: an assistant reply created in the same second leaves together with
+  the question. And this is not `session/steer`: steer appends into a running
+  turn, an edit rewinds and starts a new one. Only your own questions can be
+  edited, and only while no turn is running (`edit_wait_turn`).
+- **Tests: `:app` — 30** (`TranscriptTest` 15 + `ChatLinksTest` 6 + `WorkdirsTest` 9,
+  pure JVM), `:acp` — 60, running 84 (six of them live), lint — zero problems.
+  `ChatLinksTest` guards exactly the normalization (a port in the address,
+  wrappers, `tel:`), and `TranscriptTest` — that a rewind hands back the
+  attachments of its own question only and leaves other messages alone.
+- **Strings: 142 in both locales** (was 132) — ten new: nine about editing and one
+  about a missing browser.
 ## Done in 1.8.0
 
 - **"Collapse" at the bottom of an expanded reasoning block.** A turn of

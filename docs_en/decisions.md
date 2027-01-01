@@ -1373,3 +1373,225 @@ under EMUI — the button's distance from the card edge, the row's behaviour on 
 long word in another locale — has not been looked at on a real phone: there is
 no emulator in the sandbox, which is the same gap as the other entries in
 "not verified on real hardware".
+
+
+## 34. Links in the chat text: the span is there, the navigation is not
+
+**Request.** "The links still do not work, as if there is not even an attempt to
+open a browser."
+
+**"As if no attempt" was a precise diagnosis, not a mood.** Links in the text
+have always been there as spans: a markdown link becomes a `LinkSpan` from
+`io.noties.markwon.core.spans`, a bare address in prose becomes one through
+`LinkifyPlugin`. We did not take that on faith but read it out of the jars in the
+Gradle cache: `linkify-4.6.2` shows `android/text/style/URLSpan` in the constant
+pool of `LinkifyPlugin$LinkifyTextAddedListener`, and `core-4.6.2` gives
+`LinkSpan extends android.text.style.URLSpan`. So both kinds come out of one
+`getSpans(..., URLSpan::class.java)` — there is nothing to distinguish "a link
+from markdown" from "a link from text".
+
+A span opens nothing by itself: its `onClick` calls the text's scrolling method.
+Ours is `ArrowKeyMovementMethod`, installed by `textIsSelectable="true"`, and it
+knows nothing about `ClickableSpan`. The touch reaches the TextView, the cursor
+lands, the span is ignored. Hence "no attempt": `ACTION_VIEW` appeared exactly
+once in the whole app — in `NotificationHelper`, from the notification shade.
+
+**What we tried and rejected.**
+
+- `LinkMovementMethod` instead of the current one. There is one per text view and
+  it does either links or selection. Selection matters more in a chat: a path, a
+  command and an error string get copied exactly that way, and trading them is
+  treatment by amputation.
+- Subclassing `ArrowKeyMovementMethod` and overriding `onTouchEvent`. In AOSP the
+  three-argument version calls the five-argument one, which calls the
+  three-argument one again, but on the superclass: override the wrong one and you
+  get either dead code or infinite recursion. Besides, one such object is shared
+  by every text view at once.
+- Assigning `movementMethod` in `ViewHolder.bind` — same reason: cards are
+  recycled, and another holder's method would stay on the text.
+
+**What we did — a `View.OnTouchListener`.** It runs BEFORE
+`TextView.onTouchEvent`, so it catches the tap without cancelling anything else:
+
+- `DOWN` records the point and the link under the finger, and always returns
+  `false`;
+- `MOVE` beyond `scaledTouchSlop` forgets the link — that is a scroll or a
+  selection gesture and must not be touched;
+- `UP` on that same link returns `true`, so the event never reaches the TextView;
+  otherwise `false`;
+- anything else (`CANCEL`) — the parent took the finger, the feed started
+  scrolling.
+
+`urlAt` turns view coordinates into a layout offset: the line by height, a
+mandatory check that the tap is not to the right of a short line's end (otherwise
+a link would open from a tap on the empty space beside it),
+`getOffsetForHorizontal`, then `getSpans`.
+
+Wired into `agentText` and `bubbleText`. Deliberately not wired into `thoughtText`,
+`toolDetails` and `errorText`: those are plain text without spans, and linkifying
+a reasoning trace — where selection is needed most — is not this fix's job.
+
+**Address normalization — `ChatLinks.normalize`.** A separate object so the rule
+is testable without Android:
+
+- `ACTION_VIEW` understands only a full scheme, so a bare address gets `https://`;
+- the scheme list is closed: `http`, `https`, `mailto`, `tel`. Per RFC,
+  `example.com:8080/ui` is also a scheme — and there is nothing to open it with,
+  so a bare host with a port must become `https://` rather than go to a handler
+  that does not exist;
+- the wrapper is stripped from both ends. The first version stripped only the
+  tail, so "«https://x.ru/y»" would have reached the browser with a quote in it;
+  the leading side was added after the first test on real prose;
+- bracket balance is deliberately not counted: the tail is cleaned, the middle is
+  left alone (`https://x.ru/y?a=1)b` stays one address). One rule instead of
+  three, and "(a link)" at the end of a sentence is vastly more common than a
+  parenthesis inside a query.
+
+**Opening.** `openLink` → `Intent.ACTION_VIEW` + `FLAG_ACTIVITY_NEW_TASK`. On
+`ActivityNotFoundException` — no browser on the phone, or nobody registered that
+scheme — the address goes to the clipboard and `link_no_browser` is shown.
+"The link did not open" without a copy of the address is a dead end, not an error.
+
+**Check.** `ChatLinksTest` — 6 tests over normalize (schemes, bare address,
+wrapper, brackets, whitespace, emptiness), `make test` — 90 tests, 0 failures,
+6 skipped (`:app` — 30), `make lint` — "ИТОГО: чисто" (clean). Not looked at on a
+real phone: whether the Huawei browser opens as its own task and whether the
+listener gets in the way of a long press — there is no emulator in the sandbox.
+
+## 35. The feed stuck to the bottom while the agent was working
+
+**Request.** "Noticed a problem: while the agent works the chat sticks hard to
+the end, although I need to be able to scroll it at that moment."
+
+**Why "hard".** Sticking is deliberate: `stickToBottom` means "a person is at the
+bottom and new pieces of the turn should arrive in view". Next to it
+`flushPendingItems` kept a second hook:
+
+```kotlin
+val follow = stickToBottom || isFollowing()
+```
+
+where `isFollowing()` was `findLastVisibleItemPosition() >= itemCount - 2`, that
+is "the last element is on screen". While the answer is short, that is true. But
+a goose turn is one growing card (§30): as soon as it is taller than the screen,
+the last element is still visible, a person scrolls **inside** it, and
+`findLastVisibleItemPosition()` does not change — it counts items, not lines.
+Every chunk of thought (at most once per `RENDER_MIN_MS` = 90 ms) recomputed
+`follow` to `true` and dragged the feed back down. Hence "hard": scrolling is not
+forbidden, it is just undone every 90 ms.
+
+**What was done.** `isFollowing()` is gone entirely, and sticking is left with
+exactly one condition that means an intention rather than the geometry of a
+frame:
+
+```kotlin
+val follow = stickToBottom && binding.chatList.scrollState == RecyclerView.SCROLL_STATE_IDLE
+```
+
+`stickToBottom` is that intention: it is dropped when a person starts scrolling
+(`DRAGGING` or `SETTLING` — fling counts too), and it comes back when the feed
+ended up at the bottom edge by that same person's doing:
+
+```kotlin
+if (newState == RecyclerView.SCROLL_STATE_IDLE) {
+    if (!recyclerView.canScrollVertically(1)) stickToBottom = true
+    ...
+}
+```
+
+**Why the recount happens on `IDLE`.** A programmatic scroll
+(`scrollToPosition`) never calls `onScrollStateChanged` at all, so §29 — "the
+chat opens on the last message", where the feed is filled by a batch of
+programmatic scrolls — cannot fall under this condition and cannot break.
+Re-arming inside `onScrolled` (the first temptation) would fire exactly during
+that batch and bring the old bug back: §29 would break the same second.
+
+**The resulting behaviour.** Scroll up during a turn — the feed stays where you
+put it, answers arrive at the end of the list. Drag to the bottom (or press the
+arrow from §28) — sticking returns and the next pieces are in view again. No
+"follow mode" to switch on with a button: the state is derived from what a person
+did.
+
+**Check.** The same run: 90 tests, 0 failures, `make lint` — "ИТОГО: чисто"
+(clean). Not looked at on a real phone, and here that matters more than usual:
+the scroll state machine (`DRAGGING`/`SETTLING`/`IDLE`) is `RecyclerView`
+behaviour under a finger, not our logic, and without an emulator all that is left
+is to trust the widget's documentation.
+
+## 36. Editing your own message: rewind the server, then the feed
+
+**Request.** "A feature that lets me edit my own messages in the chat, so I can
+apply the edits and run the processing again after the edit."
+
+**Why this is not "put the text back into the input".** A messenger that edits
+only the local feed is lying: the server remembers the old question and the whole
+answer to it, and the next turn is built from a context that is no longer on
+screen. So an edit has to rewind the server's history — and that had to be found
+first, not assumed.
+
+**What the protocol offers (measured against a live goose 1.65.0 on our own
+stands).**
+
+- `_goose/unstable/session/export` with `{sessionId}` answers
+  `{"data": "<the session JSON as a string>"}`; inside, `conversation` holds
+  entries with the keys `content`, `created`, `id`, `metadata`, `role`, where
+  `created` is unix seconds.
+- `_goose/unstable/session/conversation/truncate` with
+  `{sessionId, truncateFrom}` removes entries with `created >= truncateFrom`
+  (measured: 9 entries → `truncate(1798762215)` → 6, the first two turns intact).
+- `metadata` shows which entry is a real user turn: `role == "user"` and
+  `userVisible != false`. `<turn-context>` is also `user`, but with
+  `userVisible: false`, and it must not be counted as a question.
+- A rewind does not break reopening the chat: replaying a truncated session
+  through `session/load` returns exactly what is left.
+
+**The ordering, which is the main decision here.** Rewind the server first and
+cut the local feed only afterwards. The first version did the opposite, and that
+was a bug: if `truncate` failed (no permission, the server does not know the
+method, the session died), the feed had already lost messages the server still
+remembers, and a person was looking at a chat that does not exist. Now, on
+failure, the old part stays, `edit_history_kept` goes into the feed and the edit
+is sent as a plain new message. An honest extra answer is better than a vanished
+one.
+
+**How a server-side message is recognised as "this one".** `userIndexOf` counts
+the position among questions (not among all feed items), `export` gives the list
+of visible user turns, and we take the k-th. But an index is not an identity:
+before the rewind the entry's text is compared with
+`composePromptText(original.text, TEXT attachments)` — exactly what was sent to
+the server (text files are inlined into the text as "📎 name" plus a fence, so
+the comparison has to use that joined text, not `original.text`). No match, no
+rewind. It is cheaper to skip a rewind once than to cut somebody else's messages.
+
+**UX.** Under the bubble there is an explicit "Edit" button (`editAction`), not a
+long press: a long press inside selectable text belongs to selection, and taking
+it away is the same trade as in §34. The dialog
+(`dialog_edit_message.xml`) shows the text unnormalized, warns that the edit
+rewinds history, and never opens on empty. Editing is impossible while a turn is
+running: checked both in the dialog (`edit_wait_turn`) and in the connection
+(`_busy`) — there is nothing to rewind in the middle of a turn. The message sent
+after an edit keeps the attachments of the original and is marked "edited":
+`ChatItem.edited` takes part in the data class equality, otherwise DiffUtil would
+see two identical items and would not rebind the mark.
+
+**What "edited" means and does not.** The flag lives only in this app session:
+there is nowhere on the server to read it from, and reopening the chat from
+history loses it. The second consequence comes from the protocol:
+`truncateFrom` is in seconds, so if the previous answer landed in the same second
+as the edited question, it goes with it. That is the server's granularity, not
+the client's — there is nothing finer to rewind by.
+
+**What it is not.** `_goose/unstable/session/steer` is not an edit: it mixes text
+into a running turn (it requires `expectedRunId`) and does not cancel the old
+question. "Fix the question and run it again" is a rewind plus a resend, which is
+what was built.
+
+**Check.** `TranscriptTest` gained 5 tests (the mark changes the item for
+DiffUtil, a rewind removes the message and everything below it, returns
+attachments and leaves foreign ids alone, after a rewind a thought lands in a new
+card, and the index counts questions only). `make test` — 90 tests, 0 failures,
+6 skipped (`:app` — 30), `make lint` — "ИТОГО: чисто" (clean); `editAction`,
+`bubbleEdited`, `userFoot`, `editMessageInput` and `editMessageWarning` made it
+into the APK. A live edit run on the phone was not done: it needs a full agent
+turn, and the sandbox provider is local and slow — only the protocol level was
+verified (the measurements above).

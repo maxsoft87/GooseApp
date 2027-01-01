@@ -23,6 +23,7 @@ import app.goose.acp.SessionMode
 import app.goose.acp.StopReason
 import app.goose.acp.Update
 import app.goose.acp.Usage
+import app.goose.acp.UserMark
 import app.goose.acp.ModesInfo
 import app.goose.acp.AvailableCommand
 import app.goose.acp.Iso8601
@@ -835,8 +836,15 @@ class GooseConnection(private val app: Application) {
      *
      * Пустой текст с вложением — законный ход («что на картинке?» без пояснений),
      * поэтому проверка на пустоту учитывает оба источника.
+     *
+     * [edited] — это правка прежнего сообщения: лента помечает её «изменено».
      */
-    fun sendMessage(sessionId: String, text: String, attachments: List<Attachment> = emptyList()) {
+    fun sendMessage(
+        sessionId: String,
+        text: String,
+        attachments: List<Attachment> = emptyList(),
+        edited: Boolean = false,
+    ) {
         val trimmed = text.trim()
         if (trimmed.isEmpty() && attachments.isEmpty()) return
         // Момент отправки — почти всегда открытое окно, то есть единственная
@@ -847,7 +855,7 @@ class GooseConnection(private val app: Application) {
         val files = attachments.filter { it.kind == AttachmentKind.TEXT }
         val images = attachments.filter { it.kind == AttachmentKind.IMAGE }
             .map { PromptImage(it.payload, it.mimeType) }
-        transcript(sessionId).addUserText(trimmed, attachments)
+        transcript(sessionId).addUserText(trimmed, attachments, edited)
         publish(sessionId)
         prefs.lastSessionId = sessionId
         val acp = client
@@ -864,6 +872,63 @@ class GooseConnection(private val app: Application) {
             // делится им не всегда уведомлением — добираем из session/list, пока
             // пользователь ещё смотрит на этот экран (см. [fetchTitle]).
             if (outcome.isSuccess && metas[sessionId]?.title.isNullOrBlank()) fetchTitle(sessionId)
+        }
+    }
+
+    /**
+     * Правка своего сообщения: откатить чат к нему и отправить исправленный текст.
+     *
+     * Соблазн «просто отправить ещё раз» не работает: сервер держит историю, и
+     * агент отвечал бы, помня и прежнюю версию вопроса, и весь хвост ниже него.
+     * Поэтому сначала `_goose/unstable/session/conversation/truncate`, и лишь
+     * когда сервер согласился откатывать — режем ленту у себя и отправляем.
+     * Порядок важен: при отказе остаётся честная картина (старый хвост на месте,
+     * правка ушла новым сообщением), а не лента, потерявшая то, чего сервер не
+     * забывал.
+     *
+     * Отметку для отката ищем не на глаз: goose принимает `truncateFrom` в тех же
+     * unix-секундах, что лежат в поле `created` каждой записи истории, а
+     * служебные `<turn-context>…` помечены `userVisible = false`, и в ленте их
+     * нет. Значит k-е сообщение пользователя в ленте — это k-я видимая запись в
+     * истории. Текст сверяем дословно (с вклеенными файлами, как мы их и
+     * отправляли): не совпало — значит лента и сервер разошлись, и резать чужой
+     * момент опаснее, чем честно сказать об этом.
+     */
+    fun editMessage(sessionId: String, itemId: String, newText: String) {
+        val trimmed = newText.trim()
+        if (trimmed.isEmpty()) return
+        val feed = transcript(sessionId)
+        val original = feed.itemById(itemId)
+        if (original == null || original.kind != ItemKind.USER) return
+        val userIndex = feed.userIndexOf(itemId)
+        val acp = client
+        if (acp == null || userIndex < 0) {
+            failTurn(sessionId, app.getString(R.string.err_no_connection))
+            return
+        }
+        if (sessionId in _busy.value) {
+            notice(sessionId, app.getString(R.string.edit_wait_turn))
+            return
+        }
+        val expected = composePromptText(
+            original.text,
+            original.attachments.filter { it.kind == AttachmentKind.TEXT },
+        )
+        val attachments = original.attachments
+        scope.launch {
+            val mark = runCatching { acp.userMessageMarks(sessionId) }
+                .getOrNull()
+                ?.getOrNull(userIndex)
+                ?.takeIf { it.text.trim() == expected.trim() }
+            val rewound = mark != null &&
+                runCatching { acp.truncateConversation(sessionId, mark.createdAt) }.isSuccess
+            if (rewound) {
+                feed.cutFromUserMessage(itemId)
+                publish(sessionId)
+            } else {
+                notice(sessionId, app.getString(R.string.edit_history_kept))
+            }
+            sendMessage(sessionId, trimmed, attachments, edited = true)
         }
     }
 

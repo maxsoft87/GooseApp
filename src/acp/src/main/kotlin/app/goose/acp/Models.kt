@@ -189,6 +189,13 @@ data class SessionMode(val id: String, val name: String, val description: String
 
 data class ModesInfo(val currentModeId: String, val availableModes: List<SessionMode>)
 
+/**
+ * Отметка реплики пользователя в серверной истории: когда она задана и что в
+ * ней было. `createdAt` — unix-секунды из поля `created`, на том же языке goose
+ * принимает `_goose/unstable/session/conversation/truncate`.
+ */
+data class UserMark(val createdAt: Long, val text: String)
+
 /** Пункт выбора в config_option типа select. */
 data class ConfigChoice(val id: String, val name: String)
 

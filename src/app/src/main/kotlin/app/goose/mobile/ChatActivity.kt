@@ -1,7 +1,11 @@
 package app.goose.mobile
 
 import android.annotation.SuppressLint
+import android.content.ActivityNotFoundException
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
+import android.content.Intent
 import android.content.res.ColorStateList
 import android.net.Uri
 import android.os.Bundle
@@ -35,6 +39,7 @@ import app.goose.acp.PermissionOption
 import app.goose.acp.PermissionRequest
 import app.goose.acp.displayMessage
 import app.goose.mobile.databinding.ActivityChatBinding
+import app.goose.mobile.databinding.DialogEditMessageBinding
 import app.goose.mobile.databinding.DialogWorkdirInputBinding
 import com.google.android.material.chip.Chip
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
@@ -82,15 +87,23 @@ class ChatActivity : AppCompatActivity() {
      * Прижимать ли ленту к концу.
      *
      * История из `session/load` приходит не одним списком: транскрипт очищается
-     * и наполняется пачками, и каждая пачка — отдельная перерисовка. Штатного
-     * [isFollowing] для открытия мало: его аргументы обновляются в разные моменты
-     * (длина списка — сразу после применения diff, последняя видимая позиция —
-     * только на следующей раскладке), поэтому на быстро растущей ленте честное
-     * «мы в конце» превращается в «мы где-то в середине», и лента остаётся там,
-     * куда встала первая пачка, — то есть в начале чата.
+     * и наполняется пачками, и каждая пачка — отдельная пересборка. Решать по
+     * «последний элемент виден» для открытия нельзя: аргументы обновляются в
+     * разные моменты (длина списка — сразу после применения diff, последняя
+     * видимая позиция — только на следующей раскладке), поэтому на быстро
+     * растущей ленте честное «мы в конце» превращается в «мы где-то в середине»,
+     * и лента остаётся там, куда встала первая пачка, — то есть в начале чата.
+     * Отсюда флаг, который ставится заранее, а не вычисляется.
      *
      * Пока пользователь сам не прокрутил ленту, прилипаем принудительно. Снимает
-     * флаг только жест пользователя — см. слушатель прокрутки в [onCreate].
+     * флаг только жест пользователя — см. слушатель прокрутки в [onCreate] — и
+     * возвращает его либо тот же жест до конца ленты, либо тап по стрелке.
+     *
+     * Разница с прежней страховкой «плюс последние два элемента» ровно в том, за
+     * что её ловил пользователь: сообщения в чате выше экрана, и скроллинг
+     * внутри одного длинного ответа оставлял ленту «почти в конце» — каждый
+     * приехавший кусок утаскивал её назад, и читать во время хода агента было
+     * невозможно.
      */
     private var stickToBottom = true
 
@@ -156,6 +169,8 @@ class ChatActivity : AppCompatActivity() {
             this,
             onToggleDetails = { item -> connection.toggleItem(sessionId, item.id) },
             onOpenImage = { attachment -> showImage(attachment) },
+            onOpenLink = { url -> openLink(url) },
+            onEditMessage = { item -> showEditDialog(item) },
         )
         val manager = LinearLayoutManager(this).apply { stackFromEnd = true }
         binding.chatList.layoutManager = manager
@@ -185,7 +200,15 @@ class ChatActivity : AppCompatActivity() {
                 ) {
                     stickToBottom = false
                 }
-                if (newState == RecyclerView.SCROLL_STATE_IDLE) updateScrollDownButton()
+                if (newState == RecyclerView.SCROLL_STATE_IDLE) {
+                    // Жест закончился. Если пользователь дочитал до самого края,
+                    // возвращаем режим «хвост тянется за собой»: иначе один
+                    // случайный замах ушёл бы вверх, и дальше ленту пришлось бы
+                    // вести руками. Программная прокрутка состояние не меняет,
+                    // так что пачка истории при открытии чата сюда не попадает.
+                    if (!recyclerView.canScrollVertically(1)) stickToBottom = true
+                    updateScrollDownButton()
+                }
             }
         })
         binding.scrollDown.setOnClickListener {
@@ -397,6 +420,76 @@ class ChatActivity : AppCompatActivity() {
         }
     }
 
+    /**
+     * Открыть ссылку из текста чата.
+     *
+     * Тап по ссылке доходит сюда из [enableLinkTaps]; адрес берётся из URLSpan и
+     * не всегда полный — goose пишет и `https://…`, и просто `docs.example.com`,
+     * а ACTION_VIEW понимает только схему, отсюда [ChatLinks.normalize].
+     *
+     * Флаг NEW_TASK нужен, потому что ссылку открывает не «домашняя» активность:
+     * без него браузер отказал бы стартовать из чужой задачи.
+     *
+     * Если приложение для адреса не нашлось (на EMUI браузер может быть
+     * ограничен), молча не проходим: адрес кладём в буфер обмена и говорим об
+     * этом. «Ничего не произошло» пользователь иначе примет за очередную
+     * поломку ссылок.
+     */
+    private fun openLink(raw: String) {
+        val url = ChatLinks.normalize(raw) ?: return
+        val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url))
+        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        try {
+            startActivity(intent)
+        } catch (error: ActivityNotFoundException) {
+            copyToClipboard(url)
+            showMessage(getString(R.string.link_no_browser))
+        }
+    }
+
+    private fun copyToClipboard(text: String) {
+        val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return
+        clipboard.setPrimaryClip(ClipData.newPlainText(getString(R.string.app_name), text))
+    }
+
+    /**
+     * Правка своего сообщения: показать поле с прежним текстом и после
+     * подтверждения откатить чат, а потом отправить новый текст.
+     *
+     * Вход — отдельная кнопка под пузырём, а не долгое нажатие: длинный тап в
+     * тексте занят выделением, и правка на нём ловилась бы каждый раз, когда
+     * пользователь просто хочет выбрать слово.
+     *
+     * Посреди хода правка запрещена: откат истории пришёлся бы внутрь
+     * работающего запроса, и агент стёр бы собственную работу на середине.
+     *
+     * Поле многострочное и предзаполнено как есть, без нормализаций: правят
+     * обычно опечатку, и переставленный перенос — это уже другая правка.
+     */
+    private fun showEditDialog(item: ChatItem) {
+        if (item.kind != ItemKind.USER || item.text.isBlank()) return
+        if (turnRunning) {
+            showMessage(getString(R.string.edit_wait_turn))
+            return
+        }
+        val sheet = DialogEditMessageBinding.inflate(layoutInflater)
+        sheet.editMessageInput.setText(item.text)
+        sheet.editMessageInput.setSelection(sheet.editMessageInput.text?.length ?: 0)
+        MaterialAlertDialogBuilder(this)
+            .setTitle(R.string.edit_message_title)
+            .setView(sheet.root)
+            .setNegativeButton(R.string.cancel, null)
+            .setPositiveButton(R.string.edit_send) { _, _ ->
+                val text = sheet.editMessageInput.text?.toString().orEmpty()
+                if (text.isBlank()) {
+                    showMessage(getString(R.string.edit_empty))
+                } else {
+                    connection.editMessage(sessionId, item.id, text)
+                }
+            }
+            .show()
+    }
+
     /** Имя файла для подписи и сообщений об отказе: путь пользователя не нужен. */
     private fun labelOf(uri: Uri): String =
         uri.lastPathSegment?.substringAfterLast('/')?.takeIf { it.isNotBlank() } ?: "file"
@@ -460,7 +553,10 @@ class ChatActivity : AppCompatActivity() {
         // Равные списки не отправляем: submitList сам по себе недешёв, а
         // Difference.calculateDiff на идентичных списках — чистая работа вникуда.
         if (items == adapter.currentList) return
-        val follow = stickToBottom || isFollowing()
+        // Прилипаем, только если пользователь не ушёл читать историю. Второе
+        // условие — жест ещё в пальцах: на середине чужого замаха утаскивать
+        // ленту в конец нельзя, даже если флаг «в конце» ещё не успел сняться.
+        val follow = stickToBottom && binding.chatList.scrollState == RecyclerView.SCROLL_STATE_IDLE
         adapter.submitList(items) {
             if (follow && items.isNotEmpty()) {
                 scrollToBottomNow()
@@ -470,18 +566,6 @@ class ChatActivity : AppCompatActivity() {
             // жеста, а во время длинного ответа пользователь до неё не доскроллит.
             binding.chatList.post { updateScrollDownButton() }
         }
-    }
-
-    /**
-     * Стоит ли лента в конце. Оценка мягкая — «последний видимый почти последний
-     * элемент»: она годится как страховка для случая, когда пользователь сам
-     * вернулся к концу и хочет читать ответ дальше, но для открытия чата её мало
-     * — см. [stickToBottom].
-     */
-    private fun isFollowing(): Boolean {
-        val manager = binding.chatList.layoutManager as? LinearLayoutManager ?: return true
-        val last = manager.findLastVisibleItemPosition()
-        return last == RecyclerView.NO_POSITION || last >= adapter.itemCount - 2
     }
 
     /**

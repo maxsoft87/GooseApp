@@ -6,6 +6,7 @@ import app.goose.acp.ToolStatus
 import app.goose.acp.Update
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertNotEquals
 import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
@@ -201,6 +202,109 @@ class TranscriptTest {
 
         t.apply(thought("и ещё подумаю"))
         assertTrue(t.snapshot().single { it.kind == ItemKind.THOUGHT }.streaming)
+    }
+
+    @Test
+    fun `правка отмечает сообщение и меняет его для DiffUtil`() {
+        val t = Transcript()
+        t.addUserText("как дела")
+        val plain = t.snapshot().single()
+        assertFalse(plain.edited, "обычное сообщение не помечено")
+
+        t.addUserText("как дела", edited = true)
+        val edited = t.snapshot().last()
+        assertTrue(edited.edited)
+        // DiffUtil сравнивает элементы целиком: без участия флага в списке
+        // появились бы два «одинаковых» сообщения, и пометка не доехала бы до экрана.
+        assertNotEquals(plain, edited)
+    }
+
+    @Test
+    fun `отмотка убирает сообщение и всё ниже него`() {
+        val t = Transcript()
+        t.addUserText("первый вопрос")
+        t.apply(agent("первый ответ"))
+        t.addUserText("второй вопрос")
+        t.apply(thought("подумаю"))
+        t.apply(agent("второй ответ"))
+
+        val second = t.snapshot().filter { it.kind == ItemKind.USER }.last()
+        t.cutFromUserMessage(second.id)
+
+        assertEquals(
+            listOf(ItemKind.USER, ItemKind.AGENT),
+            kinds(t),
+            "от второго вопроса не должно остаться ничего",
+        )
+        assertEquals("первый вопрос", t.snapshot().first().text)
+    }
+
+    @Test
+    fun `отмотка отдаёт вложения и не трогает чужие сообщения`() {
+        val t = Transcript()
+        val note = Attachment(
+            id = "a1",
+            kind = AttachmentKind.TEXT,
+            mimeType = "text/plain",
+            label = "log.txt",
+            payload = "java.lang.NullPointerException",
+            bytes = 29,
+        )
+        t.addUserText("первый", listOf(note))
+        t.apply(agent("ответ"))
+        t.addUserText("второй")
+
+        assertEquals(
+            emptyList<Attachment>(),
+            t.cutFromUserMessage(t.snapshot().last().id),
+            "у второго вопроса вложений не было",
+        )
+        assertEquals(listOf(ItemKind.USER, ItemKind.AGENT), kinds(t))
+
+        // Карточка ответа — не вопрос: по её id отмотка не работает, лента цела.
+        val answer = t.snapshot().last()
+        assertEquals(emptyList<Attachment>(), t.cutFromUserMessage(answer.id), "срезаем только вопросы")
+        assertEquals(listOf(ItemKind.USER, ItemKind.AGENT), kinds(t))
+
+        // Первый вопрос — со своим вложением: отмотка отдаёт его, чтобы правка
+        // ушла с теми же файлами, и следом лента пуста.
+        assertEquals(listOf(note), t.cutFromUserMessage(t.snapshot().first().id))
+        assertEquals(emptyList<ItemKind>(), kinds(t))
+        assertEquals(emptyList<Attachment>(), t.cutFromUserMessage(answer.id), "повтор по мёртвому id безопасен")
+    }
+
+    @Test
+    fun `после отмотки мысль идёт в новую карточку`() {
+        val t = Transcript()
+        t.addUserText("вопрос")
+        t.apply(thought("старая мысль"))
+
+        val question = t.snapshot().single { it.kind == ItemKind.USER }
+        assertEquals(0, t.userIndexOf(question.id), "первый вопрос — нулевой среди вопросов")
+
+        t.cutFromUserMessage(question.id)
+        t.addUserText("вопрос исправлен")
+        t.apply(thought("новая мысль"))
+
+        val block = t.snapshot().single { it.kind == ItemKind.THOUGHT }
+        assertEquals("новая мысль", block.text, "курсор старой карточки пережил отмотку — этого быть не должно")
+    }
+
+    @Test
+    fun `отметка считается только по вопросам`() {
+        val t = Transcript()
+        t.addUserText("первый")
+        t.apply(thought("думаю"))
+        t.apply(tool("t1"))
+        t.apply(agent("ответ"))
+        t.addUserText("второй")
+
+        val items = t.snapshot()
+        assertEquals(0, t.userIndexOf(items.first { it.kind == ItemKind.USER }.id))
+        assertEquals(1, t.userIndexOf(items.last { it.kind == ItemKind.USER }.id))
+        // Карточка инструмента — не вопрос: править по ней нечего, и -1 честнее,
+        // чем выдуманный индекс, по которому уехал бы откат истории.
+        assertEquals(-1, t.userIndexOf(items.first { it.kind == ItemKind.TOOL }.id))
     }
 
     private companion object {

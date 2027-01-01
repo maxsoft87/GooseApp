@@ -22,6 +22,8 @@ data class ChatItem(
     val streaming: Boolean = false,
     val expanded: Boolean = false,
     val attachments: List<Attachment> = emptyList(),
+    /** Сообщение правили: в ленте показываем пометку «изменено». */
+    val edited: Boolean = false,
 ) {
     val hasDetails: Boolean get() = kind == ItemKind.THOUGHT || tool?.body()?.isNotBlank() == true
 }
@@ -86,9 +88,56 @@ class Transcript {
      * храним рядом с сообщением, чтобы миниатюры жили в ленте, а не только в
      * поле ввода.
      */
-    fun addUserText(text: String, attachments: List<Attachment> = emptyList()) {
+    fun addUserText(text: String, attachments: List<Attachment> = emptyList(), edited: Boolean = false) {
         startTurn()
-        items += ChatItem(id = nextId(), kind = ItemKind.USER, text = text, attachments = attachments)
+        items += ChatItem(
+            id = nextId(),
+            kind = ItemKind.USER,
+            text = text,
+            attachments = attachments,
+            edited = edited,
+        )
+    }
+
+    /** Сообщение по id — нужно диалогу правки, чтобы достать прежний текст. */
+    fun itemById(id: String): ChatItem? = items.firstOrNull { it.id == id }
+
+    /**
+     * Номер сообщения пользователя среди таких же, с нуля; -1, если id не
+     * сообщение пользователя.
+     *
+     * По нему правка ищет эту же реплику в серверной истории: goose пишет туда
+     * и служебные `<turn-context>…`, но их в ленте нет, поэтому считать надо
+     * только по видимым вопросам, а не по индексу в `items`.
+     */
+    fun userIndexOf(id: String): Int {
+        val index = items.indexOfFirst { it.id == id && it.kind == ItemKind.USER }
+        if (index < 0) return -1
+        return items.subList(0, index).count { it.kind == ItemKind.USER }
+    }
+
+    /**
+     * Отмотать ленту к своему сообщению: его самого и всё ниже него не было.
+     *
+     * Возвращает вложения срезанного сообщения — правка не должна их съедать.
+     * Пустой список у сообщения без вложений, поэтому отличить «не то сообщение»
+     * здесь нельзя; для этого есть [userIndexOf].
+     *
+     * Курсоры открытого хода сбрасываем все, включая карточку рассуждений:
+     * после отмотки следующий кусок обязан создать новые сообщения, а не
+     * дописываться в срезанные.
+     */
+    fun cutFromUserMessage(id: String): List<Attachment> {
+        val index = items.indexOfFirst { it.id == id && it.kind == ItemKind.USER }
+        if (index < 0) return emptyList()
+        val attachments = items[index].attachments
+        items.subList(index, items.size).clear()
+        openUser = null
+        openAgent = null
+        openPlan = null
+        turnThought = null
+        thoughtGap = false
+        return attachments
     }
 
     /**

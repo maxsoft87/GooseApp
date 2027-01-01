@@ -2,7 +2,9 @@ package app.goose.mobile
 
 import android.content.Context
 import android.graphics.Typeface
+import android.text.SpannableString
 import android.text.TextUtils
+import android.text.util.Linkify
 import android.util.TypedValue
 import android.view.LayoutInflater
 import android.view.View
@@ -34,6 +36,8 @@ class ChatAdapter(
     context: Context,
     private val onToggleDetails: (ChatItem) -> Unit,
     private val onOpenImage: (Attachment) -> Unit,
+    private val onOpenLink: (String) -> Unit,
+    private val onEditMessage: (ChatItem) -> Unit,
 ) : ListAdapter<ChatItem, RecyclerView.ViewHolder>(DIFF) {
 
     private val markwon: Markwon = Markwon.builder(context)
@@ -81,13 +85,34 @@ class ChatAdapter(
 
     private inner class UserHolder(private val binding: ItemUserBinding) :
         RecyclerView.ViewHolder(binding.root) {
+
+        init {
+            binding.bubbleText.enableLinkTaps(onOpenLink)
+        }
+
         fun bind(item: ChatItem) {
             val context = binding.root.context
 
             // Текст может отсутствовать: ход «что на картинке?» состоит только из
             // вложения, и пустой пузырь с фоном выглядел бы как тёмное пятно.
-            binding.bubbleText.text = item.text
+            // Текст пользователя — не markdown, но ссылки в нём люди пишут
+            // словами: «глянь example.com/x». Linkify кладёт те же URLSpan, что
+            // markdown у агента, и тап по ним ловит enableLinkTaps; никакого
+            // LinkMovementMethod при этом не появляется — выделение остаётся.
+            if (binding.bubbleText.tag != item.text) {
+                binding.bubbleText.tag = item.text
+                val spanned = SpannableString(item.text)
+                Linkify.addLinks(spanned, Linkify.WEB_URLS or Linkify.EMAIL_ADDRESSES)
+                binding.bubbleText.text = spanned
+            }
             binding.bubbleText.visibility = if (item.text.isBlank()) View.GONE else View.VISIBLE
+
+            // Метка «изменено» и вход в правку. Кнопкой, а не долгим нажатием:
+            // длинное нажатие в пузыре занято выделением текста, и отдать его
+            // означало бы лишить человека возможности скопировать свой же вопрос.
+            binding.bubbleEdited.visibility = if (item.edited) View.VISIBLE else View.GONE
+            binding.editAction.visibility = if (item.text.isNotBlank()) View.VISIBLE else View.GONE
+            binding.editAction.setOnClickListener { onEditMessage(item) }
 
             val images = item.attachments.filter { it.kind == AttachmentKind.IMAGE }
             binding.attachImages.removeAllViews()
@@ -134,6 +159,11 @@ class ChatAdapter(
 
     private inner class AgentHolder(private val binding: ItemAgentBinding) :
         RecyclerView.ViewHolder(binding.root) {
+
+        init {
+            binding.agentText.enableLinkTaps(onOpenLink)
+        }
+
         fun bind(item: ChatItem) {
             // Курсор в конце потока: видно, что агент ещё пишет.
             val text = if (item.streaming) item.text + " ▍" else item.text

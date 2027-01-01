@@ -171,6 +171,18 @@
     <string name="attachment_file_line">📎 %1$s</string>
     <string name="attachment_remove">Убрать вложение %1$s</string>
 
+    <!-- Правка своего сообщения и ссылки в тексте чата. -->
+    <string name="edit_message">Изменить</string>
+    <string name="edit_message_title">Правка сообщения</string>
+    <string name="edit_message_hint">Текст сообщения</string>
+    <string name="edit_message_warning">После отправки чат откатится к этому сообщению: всё, что было ниже, удалится, и агент ответит на исправленный текст.</string>
+    <string name="edit_send">Отправить снова</string>
+    <string name="edit_empty">Сообщение пустое</string>
+    <string name="edit_wait_turn">Ход ещё идёт — сначала остановите его</string>
+    <string name="edit_history_kept">Сервер не откатил историю: правка уйдёт новым сообщением, прежние ответы останутся в контексте</string>
+    <string name="message_edited">изменено</string>
+    <string name="link_no_browser">Нет приложения, которое откроет эту ссылку — адрес скопирован</string>
+
     <plurals name="attach_limit">
         <item quantity="one">Не больше %1$d файла в сообщении</item>
         <item quantity="few">Не больше %1$d файла в сообщении</item>

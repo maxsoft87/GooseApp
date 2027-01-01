@@ -94,7 +94,7 @@ table.
 | `initialize` | `initialize()` | 15 s | see Handshake |
 | `authenticate` | `authenticate(methodId, env)` | 30 s | `env` — a couple of key/value pairs, usually empty |
 | `session/new` | `newSession(cwd)` | | returns `sessionId` + a snapshot |
-| `session/load` | `loadSession(id, cwd)` | | replays the history |
+| `session/load` | `loadSession(id, cwd)` | | replays the history, and does so **before** answering — see below |
 | `session/list` | `listSessions(cwd?, cursor?)` | | paginated, see below |
 | `session/delete` | `deleteSession(id)` | | |
 | `session/close` | `closeSession(id)` | notification | there is no response |
@@ -104,6 +104,8 @@ table.
 | `session/set_config_option` | `setConfigOption` / `setConfigBool` | | scalar in `value`, see "Session settings" |
 | `_goose/unstable/session/info` | `sessionWorkingDir(id)` | 30 s | the session's `cwd` as the server sees it, see below |
 | `_goose/unstable/session/working-dir/update` | `updateWorkingDir(id, dir)` | 30 s | changes the working directory of a live session |
+| `_goose/unstable/session/export` | `userMessageMarks(id)` | 30 s | the session JSON as a string, see "Exporting and rewinding history" |
+| `_goose/unstable/session/conversation/truncate` | `truncateConversation(id, from)` | 30 s | removes entries with `created >= from` |
 | *(any)* | `rawRequest(method, params, timeoutMs)` | overridable | for everything else |
 
 `session/prompt` is sent with `timeoutMs = null` deliberately: an agent turn
@@ -219,6 +221,77 @@ Neither the stable part nor unstable has a filesystem listing:
 1.64.0), not the contents of folders. ACP has no "show a directory" method at
 all — see [decisions.md §31](decisions.md) for why the client does not walk the
 server tree because of this.
+
+### Exporting and rewinding history: `session/export` and `conversation/truncate`
+
+Both exist for editing your own message (§36): to run a turn again you have to
+remove the old question and everything after it. Both come from
+`_goose/unstable/`, measured against a live goose 1.65.0.
+
+| Method | params | Success answer |
+|---|---|---|
+| `_goose/unstable/session/export` | `{"sessionId": …}` | `{"data": "<the session JSON as a string>"}` |
+| `_goose/unstable/session/conversation/truncate` | `{"sessionId": …, "truncateFrom": <unix seconds>}` | `{}` |
+
+Two places to get it wrong:
+
+- `export` answers with a **string**, not an object: `data` has to be parsed a
+  second time. Inside there is `conversation`, an array of entries with the keys
+  `content`, `created`, `id`, `metadata`, `role`.
+- `truncateFrom` is the `created` of one of those entries, that is **seconds**,
+  not milliseconds and not an id. The server removes entries with
+  `created >= truncateFrom` (measured: 9 entries → `truncate(1798762215)` → 6,
+  the first two turns intact).
+
+`metadata` tells apart replicas that look the same:
+
+| Who | `metadata` |
+|---|---|
+| a real user question | `{"userVisible": true, "agentVisible": true}` |
+| an injected `<turn-context>` | `{"userVisible": false, "agentVisible": true, "turnContext": true}` |
+| an assistant answer | `{"userVisible": true, "agentVisible": true, "inference": …, "usage": …}` |
+
+Hence the client's rule for counting "questions": `role == "user"` **and**
+`userVisible != false`, with `type == "text"` as the first `content` block.
+Without the `userVisible` filter the question counter would drift from the screen
+on every turn: the server writes `<turn-context>` as a user replica.
+
+The rewind granularity is a second. If the previous answer landed in the same
+second as the edited question, it is removed with it; there is nothing finer —
+`created` is an integer.
+
+### `session/load` replays history BEFORE it answers
+
+A fact we got burned on and that anybody writing a transport for goose should
+know: the whole replay arrives **before** the response to `session/load` itself.
+A typical wait loop
+
+```python
+while True:
+    msg = recv()
+    if msg["id"] == mid:
+        return msg          # notifications go past
+```
+
+silently drops the replay, and it looks exactly like "the server replays
+nothing". A run that keeps everything that is not the answer, on a session of two
+turns:
+
+```
+before the answer:   6   # 2×user_message_chunk, 2×agent_thought_chunk, 2×agent_message_chunk
+after the answer:    2   # usage_update, available_commands_update
+load result keys:    ['modes', 'configOptions', '_meta']
+```
+
+Two consequences: the `session/update` listener must be attached BEFORE the
+`session/load` call, and the response is not a boundary after which one may
+"assume the history loaded" — that has to be counted from the chunks that
+arrived.
+
+A second run, on a session whose tail had been rewound away, replays exactly the
+entries that are left (6 entries → 2+2+2 chunks). So `truncate` does not break
+reopening a chat — which matters for §29 ("the chat opens on the last message")
+and for the edit in §36.
 
 ## Session settings: `session/set_config_option`
 
