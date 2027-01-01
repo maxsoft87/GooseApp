@@ -53,6 +53,22 @@
     </style>
 
     <!--
+        Текстовая кнопка внутри узких полосок («Обновить» над composer'ом).
+        Без заливки: в полоске она вспомогательная и не должна перетягивать
+        внимание. minHeight 36dp вместо стандартных 48 — иначе полоска стала бы
+        выше строки ввода, а попадать по кнопке это не помогло бы: она и так
+        единственная на свою половину ширины.
+    -->
+    <style name="Widget.Goose.Button.Text" parent="Widget.Material3.Button.TextButton">
+        <item name="android:textAllCaps">false</item>
+        <item name="android:textSize">13sp</item>
+        <item name="android:minWidth">0dp</item>
+        <item name="android:minHeight">36dp</item>
+        <item name="android:paddingStart">10dp</item>
+        <item name="android:paddingEnd">10dp</item>
+    </style>
+
+    <!--
         Круглые кнопки composer'а. Берём Material-овские IconButton: у них
         круговый ripple и круглая форма заданы самой темой, а не cornerRadius,
         который на квадратной кнопке выглядит подделкой.

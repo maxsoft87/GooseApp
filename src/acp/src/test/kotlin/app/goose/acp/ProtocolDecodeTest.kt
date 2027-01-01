@@ -55,6 +55,57 @@ class ProtocolDecodeTest {
     }
 
     @Test
+    fun `attachment block without any readable field still leaves a line`() {
+        // Ни имени, ни uri, ни вложенного ресурса: до заглушки такой кусок
+        // исчезал из ленты, и это выглядело как «история загрузилась не вся».
+        assertEquals(
+            Update.AgentText("s", "[вложение]"),
+            decode("""{"sessionUpdate":"agent_message_chunk","content":{"type":"resource_link"}}"""),
+        )
+        assertEquals(
+            Update.AgentText("s", "[вложение]"),
+            decode("""{"sessionUpdate":"agent_message_chunk","content":{"type":"resource"}}"""),
+        )
+        assertEquals(
+            Update.AgentText("s", "[вложение]"),
+            decode("""{"sessionUpdate":"agent_message_chunk","content":{"type":"resource","resource":{}}}"""),
+        )
+        // А пустой текстовый блок заглушке не подсказывается: там нечего показывать,
+        // и его убирает уже транскрипт, не создавая пустую карточку.
+        assertEquals(
+            Update.UserText("s", ""),
+            decode("""{"sessionUpdate":"user_message_chunk","content":{"type":"text","text":""}}"""),
+        )
+    }
+
+    @Test
+    fun `clampToolText spares short values and names the real size`() {
+        assertNull(clampToolText(null))
+        assertEquals("коротко", clampToolText("коротко"))
+        // Граница включительно: ровно по пределу не режем.
+        assertEquals("abcd", clampToolText("abcd", limit = 4))
+
+        val cut = assertNotNull(clampToolText("д".repeat(10), limit = 6))
+        assertTrue(cut.startsWith("д".repeat(6)), cut)
+        assertTrue(cut.contains("всего 10 символов"), "маркер обязан назвать исходный размер: $cut")
+    }
+
+    @Test
+    fun `huge tool output is cut while decoding`() {
+        val huge = "x".repeat(200_000)
+        val update = decode(
+            """{"sessionUpdate":"tool_call","toolCallId":"t-3","title":"read big.log","kind":"read",
+               "status":"completed","content":[{"type":"content","content":{"type":"text","text":"$huge"}}]}
+            """.trimIndent(),
+        )
+
+        val tool = assertNotNull(assertNotNull(update as? Update.Tool).tool)
+        val body = assertNotNull(tool.text)
+        assertTrue(body.length <= TOOL_TEXT_LIMIT + 64, "карточка не должна тащить весь вывод: ${body.length}")
+        assertTrue(body.contains("всего 200000 символов"), "маркер обязан назвать исходный размер")
+    }
+
+    @Test
     fun `tool call decodes diff content and locations`() {
         val update = decode(
             """

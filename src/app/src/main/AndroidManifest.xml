@@ -35,9 +35,18 @@
       устарел. fullBackupContent добавлен потому, что lint просит явность и на
       промежуточных версиях.
     -->
+    <!--
+      largeHeap: история чата приезжает целиком. В самой большой реальной сессии
+      сервер прислал 93,6 МБ JSON, а Kotlin-строка в памяти весит почти вдвое
+      больше своих байт (UTF-16), плюс лента держит карточки инструментов.
+      Обычного лимита в 192 МБ на это не хватает, и телефон убивал процесс
+      посреди проигрывания — выглядело это как «диалог загрузился не весь».
+      Разумные пределы телу карточек всё равно ставит clampToolText.
+    -->
     <application
         android:name=".GooseApp"
         android:allowBackup="false"
+        android:largeHeap="true"
         android:dataExtractionRules="@xml/data_extraction_rules"
         android:fullBackupContent="false"
         android:icon="@mipmap/ic_launcher"

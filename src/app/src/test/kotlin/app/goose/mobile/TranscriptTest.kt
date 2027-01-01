@@ -307,7 +307,64 @@ class TranscriptTest {
         assertEquals(-1, t.userIndexOf(items.first { it.kind == ItemKind.TOOL }.id))
     }
 
+    @Test
+    fun `мысль перестаёт расти на пределе`() {
+        val t = Transcript()
+        t.addUserText("длинный ход")
+        // Кусок подобран так, чтобы карточка переходила предел с запасом:
+        // ровно по пределу маркер не нужен, а здесь он обязан появиться.
+        val chunk = "м".repeat(1_999)
+        repeat(40) { t.apply(thought(chunk)) }
+
+        val block = t.snapshot().single { it.kind == ItemKind.THOUGHT }
+        assertTrue(
+            block.text.length <= Transcript.THOUGHT_TEXT_LIMIT + 64,
+            "карточка рассуждений не должна расти выше предела, а у неё ${block.text.length} символов",
+        )
+        assertTrue(block.text.startsWith("м".repeat(Transcript.THOUGHT_TEXT_LIMIT)), "начало мысли обязано остаться")
+        // Маркер ставится ровно один раз: как только текст упёрся в предел,
+        // новые куски дописываться уже не приходят.
+        assertEquals(1, Regex("обрезано").findAll(block.text).count())
+    }
+
+    @Test
+    fun `кусок мысли находит свою карточку в глубине ленты`() {
+        val t = Transcript()
+        t.addUserText("длинный ход")
+        t.apply(thought("первая мысль"))
+        // Между кусками мысли встало больше карточек, чем окно хвоста. Поиск
+        // обязан дойти до полной ленты: иначе вместо дописывания завелась бы
+        // вторая карточка рассуждений на один запрос.
+        repeat(TAIL_WINDOW + 12) { i -> t.apply(tool("long-$i")) }
+        t.apply(thought("продолжение той же мысли"))
+
+        assertEquals(1, t.snapshot().count { it.kind == ItemKind.THOUGHT })
+        assertEquals(
+            "первая мысль\n\nпродолжение той же мысли",
+            t.snapshot().single { it.kind == ItemKind.THOUGHT }.text,
+        )
+    }
+
+    @Test
+    fun `обновление инструмента находит карточку в глубине ленты`() {
+        val t = Transcript()
+        t.addUserText("длинный ход")
+        repeat(TAIL_WINDOW + 12) { i -> t.apply(tool("old-$i")) }
+        t.apply(tool("old-0", ToolStatus.IN_PROGRESS))
+
+        val tools = t.snapshot().filter { it.kind == ItemKind.TOOL }
+        assertEquals(TAIL_WINDOW + 12, tools.size, "карточка инструмента одна на идентификатор")
+        assertEquals(
+            ToolStatus.IN_PROGRESS,
+            tools.first { it.tool?.id == "old-0" }.tool?.status,
+            "свежий статус обязан встать в прежнюю карточку",
+        )
+    }
+
     private companion object {
         const val SESSION = "20261223_1"
+
+        /** Размер окна хвоста в `Transcript.indexOfTail` — оттуда и цифра. */
+        const val TAIL_WINDOW = 64
     }
 }

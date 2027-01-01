@@ -2,6 +2,15 @@
 
 **English** · [Русская версия](../docs_ru/roadmap.md)
 
+In 1.10.0 the phone stopped losing part of a conversation and started seeing
+somebody else's work. A chat that was continued on the desktop now opens in full:
+four client-side causes of "it loaded incompletely" were found and fixed — from an
+aborted history replay that replaced the whole feed with itself, to a chat list cut
+at the first page. A job started on the PC is now visible from the phone: a sync
+strip appears above the input field, the transcript pulls in new records on its
+own, a "Refresh" button loads what the automatic path deliberately declined to
+touch, and a "Stop" button cancels the foreign run — but only when pressed, never
+by itself.
 In 1.9.0 the chat stopped behaving on its own while the agent works. Links in the
 transcript finally open the browser — the span was always there in the text, but
 nothing was listening for the click on it. The feed no longer sticks to the last
@@ -26,6 +35,72 @@ its name rather than its identifier, and a "down" button appeared above the
 transcript when the last messages are more than one screen away. The earlier
 1.3.0 story — model selection, the provider chip, the composer, and
 send-equals-stop — still holds. Below is what stayed out of scope, and why.
+
+## Done in 1.10.0
+
+- **An incompletely loaded chat turned out to be four bugs.** Before fixing
+  anything, the server was cleared: on our own `sessions.db` (72 sessions) the six
+  largest chats are replayed by `session/load` in full, the visible user texts match
+  the database one for one, zero losses. Then we looked at our own side and found:
+  an aborted history replay (a `ReplayFinished` with no sign of the abort) replaced
+  a finished feed with the 40 % of chunks that had arrived; the history load lived
+  in `lifecycleScope`, so rotating the screen killed it halfway while the
+  `loadAttempted` flag refused a second attempt; the chat list took only the first
+  page of 50, so a "missing" chat looked like lost history; and the watcher baseline
+  was written with `maxOf`, which after a message edit (the history gets shorter)
+  left it larger than reality forever
+  ([decisions.md §37](decisions.md)).
+- **The history loads on the connection scope.** `ensureHistory(sessionId)`
+  survives both a rotation and the Activity being recreated; instead of an
+  attempt flag there is a `loaded` set, cleared everywhere the history stops being
+  current (`Disconnected`, `stopInternal`, `deleteSession`). The `ReplayFinished`
+  handler swaps the feed in only when the replay was not aborted.
+- **The chat list walks its pages.** `listSessions` returns a
+  `SessionListPage(sessions, nextCursor)`, `refreshSessions()` follows cursors up to
+  `SESSION_PAGES_MAX = 20` and stops when the server returns the cursor we just
+  sent.
+- **A big chat stopped hitting the memory ceiling.** The history replay is
+  assembled into a draft and put in with one swap instead of redrawing the feed per
+  chunk; the card lookup scans `TAIL_SCAN = 64` positions from the end (it used to
+  be an `indexOfFirst` over the whole chat — O(n²) on a replay of tens of thousands
+  of records); a tool body is cut by `TOOL_TEXT_LIMIT = 8 000` with an honest
+  marker "N characters in total" (the record on the live database is 3 419 552
+  characters in one message); reasoning has its own ceiling, 30 000; and the
+  manifest gained `largeHeap` ([decisions.md §38](decisions.md)).
+- **A turn from another client is visible.** There is no subscription in the
+  protocol — on goose 1.65.0 the server does not broadcast `session/update` to a
+  second client, and `session/live` does not exist at all (`-32601`); so we poll
+  `_goose/unstable/session/info`: `_meta.messageCount` for "the feed changed" and
+  `_meta.goose.activeRunId` for "a foreign run is going". The cadence is 4 s for
+  the first tick, 4 s while a foreign run arrives, 25 s at rest. Above the input
+  field sits the `syncBanner` strip with the record counter
+  ([decisions.md §39](decisions.md)).
+- **Auto-reload does not always engage.** A history reload does not start when
+  another load is running, the connection is not ready, this is our own run, or the
+  history is bigger than `AUTO_RELOAD_MAX_MESSAGES = 3 000` records (the threshold
+  comes from our own distribution: median 84.5, p90 2 297, maximum 36 486), and no
+  oftener than every `AUTO_RELOAD_MIN_MS = 10 000`. Where the automatic path
+  declined, a "Refresh" button appears — a manual load is not limited by size.
+- **"Stop" is human-only.** `session/cancel` also drops a foreign run (verified
+  live: a second client cancelled the first client's job and that one got
+  `stopReason: cancelled`), which is why it is a button and not an automation; after
+  it the feed gets a `watch_stop_notice`. While a foreign run arrives from the
+  server the composer is closed: a second `prompt` into a session with an active run
+  the server cuts off in 0.0 s (`-32602 … session already has active run`), and the
+  error text is translated in `explainDrop` in case of a race.
+- **Minor trouble no longer silences the polling.** The watcher gives up only on
+  `-32601` — the server has no `session/info` method and poking it is pointless.
+  A drop, a timeout and an overload each cost one skipped tick; previously three
+  errors in a row switched the watcher off until the Activity restarted.
+- **Tests: 90 → 101, 0 failures, 6 skipped.** New in `:acp` — an aborted replay
+  closes the bracket with `aborted`, the `session/list` cursor is handed back to the
+  caller, `session/info` signals are decoded, an empty `activeRunId` is not a run,
+  `-32601` propagates while `sessionWorkingDir` still does not throw, and a huge
+  tool output is cut during decoding. New in `:app` — a thought stops growing at the
+  cap, and a thought fragment plus a tool update find their card deep in a feed of
+  80+ records. Strings still match in both locales (148 + 2 plurals), `make lint` —
+  zero problems; the record counter moved into `<plurals>` because the linter was
+  right to ask for "1 entry / 2 entries".
 
 ## Done in 1.9.0
 
@@ -379,7 +454,7 @@ rewritten for it.
 
 ## Requires checking on a live phone
 
-The build, the linter and 73 executing tests cannot confirm any of this — it needs
+The build, the linter and 95 executing tests cannot confirm any of this — it needs
 EMUI 15 in your hands:
 
 - **The connection watchdog behind a locked screen.** The mechanics (standby
@@ -536,6 +611,38 @@ EMUI 15 in your hands:
   contain the new path, and the next chat must start in it. Without a tap the
   setting must stay as it was — this checks that the app did not silently rewrite
   the user's choice.
+- **The sync strip on two devices.** Start a job on the PC and enter the same chat
+  from the phone: the strip above the input field must appear within ~4 s, spin and
+  show a growing record counter; the transcript must pull in new messages on its
+  own. On an ordinary chat (a few dozen records) the strip has to disappear once the
+  turn ends, not stay hanging. A separate check: in the Russian locale the counter
+  changes its form («запись / записи / записей»), in English — "1 entry / 2
+  entries".
+- **Your own message during a foreign run.** While a foreign run arrives from the
+  server, the composer must be closed and a tap on it must give a hint rather than
+  `-32602`. A race is still possible (the foreign run started in the same second):
+  check that the error text is translated, not shown as raw JSON-RPC.
+- **"Stop" drops a foreign run, and only on tap.** The strip with the "Stop"
+  button on a job started from the PC: tapping the button must break the run on the
+  PC (the desktop shows `cancelled`), put a service line on the feed, and unlock the
+  composer. Without a press nothing must be cancelled, even if the foreign job has
+  been running for ten minutes.
+- **A chat of tens of thousands of records.** Open the largest chat in the database
+  (ours has 36 486 records): it must open without a crash, the feed must land on the
+  last message, and the strip must show the counter with a "Refresh" button instead
+  of an endless auto-reload. Check that a tool card with a giant output is truncated
+  and that the "truncated: N characters in total" caption matches the real size.
+- **Rotation during a big chat load.** Enter a large chat and rotate the phone
+  before the load finishes: the history has to finish playing and land in full, not
+  stay at half (a rotation used to kill the load, and the chat stayed incomplete
+  until you left it).
+- **More than fifty chats.** On a base of 72 sessions the list must contain all of
+  them, including those older than the first page: the client used to take exactly
+  50 and a chat looked lost.
+- **A foreign run on an older server.** If you come across a goose without
+  `_goose/unstable/session/info`: the strip must not appear at all, the polling must
+  stop after the first `-32601`, and the chat must work as before (editing, rewind,
+  streaming).
 
 ## Technical debt (small, nothing it gets in the way of)
 
@@ -545,7 +652,7 @@ EMUI 15 in your hands:
   migration is not mechanical: AGP 9 requires dropping `kotlin("android")` (built-in
   Kotlin support), turning on `buildFeatures { buildConfig }` explicitly and moving
   `kotlinOptions` into `kotlin { compilerOptions }`. Do it as a separate pass with a
-  run of all 57 tests, not alongside something else.
+  run of all 101 tests, not alongside something else.
 - The `android.defaults.buildfeatures.buildconfig` deprecated warning — migrate to
   `buildFeatures { buildConfig = true }` on the next visit to the build script
   (partly the same thing as the item above).
@@ -573,13 +680,11 @@ EMUI 15 in your hands:
    (`OpenMultipleDocuments`). The attachment mechanics are already ready, all that
    is needed is multiple selection and a preparation loop; the limit of 4 files
    stays in place.
-3. **Pagination of the session list** — the server serves 50 at a time
-   (`SESSION_LIST_PAGE_SIZE`), `cursor` exists in `listSessions()`, but the UI does
-   not use it. It will become noticeable at the first hundred sessions.
-4. **Search across sessions**.
-5. **`session/set_mode` in the UI** — the method is wrapped, modes arrive
+3. **Search across sessions** — with the list now paginated (1.10.0) it is needed
+   more than ever: nobody will page through twenty cursor pages by hand.
+4. **`session/set_mode` in the UI** — the method is wrapped, modes arrive
    (`Update.Modes`), but there is no switch.
-6. **Several servers** in settings (currently one address).
+5. **Several servers** in settings (currently one address).
 
 ## What must not change
 

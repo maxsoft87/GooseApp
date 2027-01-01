@@ -182,11 +182,25 @@
     <string name="edit_history_kept">Сервер не откатил историю: правка уйдёт новым сообщением, прежние ответы останутся в контексте</string>
     <string name="message_edited">изменено</string>
     <string name="link_no_browser">Нет приложения, которое откроет эту ссылку — адрес скопирован</string>
+    <string name="watch_running">Идёт задача с другого клиента</string>
+    <string name="watch_updated">История изменилась на сервере</string>
+    <string name="watch_reload">Обновить</string>
+    <string name="watch_stop">Остановить</string>
+    <string name="watch_stop_notice">Остановка запрошена — задача на сервере скоро завершится</string>
+    <string name="err_remote_run">В этом чате уже идёт задача из другого клиента — дождитесь её или остановите кнопкой над полем ввода</string>
 
     <plurals name="attach_limit">
         <item quantity="one">Не больше %1$d файла в сообщении</item>
         <item quantity="few">Не больше %1$d файла в сообщении</item>
         <item quantity="many">Не больше %1$d файлов в сообщении</item>
         <item quantity="other">Не больше %1$d файла в сообщении</item>
+    </plurals>
+
+    <!-- Счётчик записей на полоске синхронизации: в русском формы меняются по числу. -->
+    <plurals name="watch_records">
+        <item quantity="one">запись в истории: %1$d</item>
+        <item quantity="few">записи в истории: %1$d</item>
+        <item quantity="many">записей в истории: %1$d</item>
+        <item quantity="other">записей в истории: %1$d</item>
     </plurals>
 </resources>

@@ -64,7 +64,6 @@ class ChatActivity : AppCompatActivity() {
     private lateinit var adapter: ChatAdapter
 
     private var sessionId: String = ""
-    private var loadAttempted = false
     private var permissionDialog: AlertDialog? = null
 
     /**
@@ -251,16 +250,37 @@ class ChatActivity : AppCompatActivity() {
 
         connection.ensureConnected()
 
+        // Полоска слежения: «Обновить» — когда история большая и молча тянуть её
+        // нельзя; «Остановить» — когда на сервере идёт задача из другого клиента
+        // (отменить чужой ход можно, но только по явной просьбе человека).
+        binding.syncReload.setOnClickListener { connection.reloadNow() }
+        binding.syncStop.setOnClickListener { connection.stopRemoteRun() }
+
         lifecycleScope.launch {
             repeatOnLifecycle(Lifecycle.State.STARTED) {
                 launch { connection.transcriptFlow(sessionId).collect { renderItems(it) } }
                 launch { connection.metaFlow(sessionId).collect { renderMeta(it) } }
                 launch { connection.link.collect { renderLink(it) } }
                 launch { connection.busy.collect { renderBusy(it) } }
+                launch { connection.watch.collect { renderSync(it) } }
                 launch { connection.pending.collect { renderPermission(it) } }
                 launch { connection.errors.collect { showMessage(it) } }
             }
         }
+    }
+
+    override fun onStart() {
+        super.onStart()
+        if (sessionId.isBlank() || ::connection.isInitialized.not()) return
+        // Чат на экране — следим за ним: задача, запущенная на ПК, должна быть
+        // видна и здесь, а сама Goose о ней второму подключению не сообщает.
+        connection.attach(sessionId)
+    }
+
+    override fun onStop() {
+        // Ушли с экрана — опрос сервера не нужен: пусть телефон отдыхает.
+        if (::connection.isInitialized) connection.detach()
+        super.onStop()
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
@@ -286,6 +306,13 @@ class ChatActivity : AppCompatActivity() {
         // Во время хода второй prompt сервер не примет, а неотправленная строка
         // осталась бы висеть в поле. Кнопка в это время остановка, не отправка.
         if (turnRunning) return
+        // Ход из другого клиента сервер тоже не примет: в одной сессии живёт
+        // одна задача. Лучше сказать это до отправки, чем показать через секунду
+        // сухой `-32602 Invalid params`.
+        if (connection.watch.value?.remoteRunning == true) {
+            showMessage(getString(R.string.err_remote_run))
+            return
+        }
         val text = binding.inputText.text?.toString().orEmpty()
         if (text.isBlank() && pending.isEmpty()) return
         // Свой ход — пользователь явно хочет видеть ленту в конце, даже если до
@@ -787,15 +814,42 @@ class ChatActivity : AppCompatActivity() {
             else -> getString(R.string.disconnected)
         }
         binding.usageText.alpha = 1f
-        if (link.ready && !loadAttempted) {
-            loadAttempted = true
-            lifecycleScope.launch {
-                connection.openSession(sessionId)
-                    .onFailure { error -> showMessage(error.message ?: getString(R.string.err_no_connection)) }
-            }
-        }
+        if (link.ready) connection.ensureHistory(sessionId)
         // Индикатор состояния показываем только когда связи нет — в чате он не нужен.
         if (!link.ready) showMessage(label)
+    }
+
+    /**
+     * Полоска над полем ввода про то, что происходит с чатом не здесь.
+     *
+     * Пустое состояние — полоски нет вовсе: обычно чатом пользуются из одного
+     * места, и постоянная строка «всё чисто» только съела бы высоту ленты.
+     * Дальше два разных текста: чужая задача ещё идёт или история на сервере
+     * изменилась, пока мы её не тянули.
+     *
+     * Кнопки появляются только там, где человек нужен: «Остановить» — по чужому
+     * ходу, «Обновить» — когда лента слишком большая, чтобы перезагружать её
+     * без спроса. Обычный чат подновляется сам, и его полоска не учит команды.
+     */
+    private fun renderSync(state: WatchState?) {
+        val banner = binding.syncBanner
+        if (state == null) {
+            if (banner.visibility != View.GONE) banner.visibility = View.GONE
+            return
+        }
+        val count = state.messages
+        val running = state.remoteRunning
+        banner.visibility = View.VISIBLE
+        binding.syncText.text = when {
+            running && count != null ->
+                getString(R.string.watch_running) + " · " +
+                    resources.getQuantityString(R.plurals.watch_records, count.toInt(), count)
+            running -> getString(R.string.watch_running)
+            else -> getString(R.string.watch_updated)
+        }
+        binding.syncSpinner.visibility = if (running) View.VISIBLE else View.GONE
+        binding.syncStop.visibility = if (running) View.VISIBLE else View.GONE
+        binding.syncReload.visibility = if (state.manualReload) View.VISIBLE else View.GONE
     }
 
     /**

@@ -1595,3 +1595,196 @@ card, and the index counts questions only). `make test` — 90 tests, 0 failures
 into the APK. A live edit run on the phone was not done: it needs a full agent
 turn, and the sandbox provider is local and slow — only the protocol level was
 verified (the measurements above).
+
+## 37. "The chat did not load in full": four causes, all of them client-side
+
+The symptom: from time to time a chat opens incomplete — the last messages are
+there, the middle of the conversation is gone. It shows up most clearly on a chat
+that was continued on the desktop client and then read from the phone.
+
+**The server was cleared before anything was fixed.** Measured against our own
+`~/.local/share/goose/sessions/sessions.db` (72 sessions): take the six largest
+chats and compare the visible user texts read from the database with the set of
+`user_message_chunk` events that `session/load` replays — exact match, zero
+losses. The server replays the whole history; the client is what loses it. That is
+where the search had to continue, and it turned up not one bug but four.
+
+**First cause — an aborted replay replaced the history.** `AcpClient.loadSession`
+closed the replay bracket with `ReplayFinished` both on success and on failure, and
+`GooseConnection` moved the accumulated draft into the visible feed on **any**
+`ReplayFinished`. A timeout (60 s), a connection drop on the way, or leaving for
+another screen — and a complete history got replaced by the 40 % of the replay that
+had arrived. That is "loaded incompletely" in its pure form: the user saw a tidy
+but partial conversation and had no way to notice. Fixed with a
+`ReplayFinished.aborted` field: it is `true` on the `catch` path, and the handler
+does **not** swap the feed when the replay was aborted — it keeps the previous
+feed, clears the flags and drops the "history loaded" mark so that the next attempt
+actually happens.
+
+**Second cause — the load lived in the Activity's lifecycle.** The history was
+fetched with `lifecycleScope.launch { connection.openSession(…) }`. Rotating the
+screen kills that scope together with the unfinished `session/load`, while the
+`loadAttempted` flag stayed `true` and allowed no second attempt. In other words,
+rotating the phone while entering a large chat was enough to keep that chat
+incomplete until it was closed. The load moved onto the connection scope
+(`ensureHistory(sessionId)`), which survives both a rotation and the Activity being
+recreated; `loadAttempted` is gone and a `loaded` set on the connection side plays
+its role. Idempotency rests on the same set: entering an already loaded chat does
+not start a second replay. `loaded` is cleared everywhere the history stops being
+current — `Disconnected`, `stopInternal`, `deleteSession`.
+
+**Third cause — the chat list was cut at the first page.** goose uses
+`SESSION_LIST_PAGE_SIZE=50` and `session/list` answers with `nextCursor` while
+there are more pages. The client ignored the cursor: on a base of 72 sessions only
+50 reached the list, and a "missing" chat looked like lost history.
+`refreshSessions()` now walks cursors up to `SESSION_PAGES_MAX = 20` pages, folds
+the rows into a `LinkedHashMap` (identity is `sessionId`, a repeat does not
+duplicate the row) and stops when the server returns the same cursor we sent —
+that is treading on the spot, not an invitation to loop forever.
+
+**Fourth cause — a baseline built with `maxOf`.** The feed watcher compares the
+record count on the server with what is already rendered (`renderedCounts`). After
+a message edit the history gets shorter (`conversation/truncate`), but
+`syncBaseline` wrote `maxOf(old, new)`, so the baseline stayed larger than reality
+forever. Every later comparison then read as "it grew", and the sync spinner would
+spin without end. The baseline is now assigned exactly as it arrived: truncation is
+a legitimate operation, and a history is allowed to become shorter.
+
+**Check.** `AcpClientTest` — "load that fails closes the replay as aborted" (a load
+error closes the bracket with `aborted = true`, no chunks arrive along the way, the
+connection stays alive) and "list sessions hands the cursor back to the caller"
+(the cursor is passed back, the last page carries none). `make test` — 101 tests,
+0 failures, 6 skipped; `make lint` — clean.
+
+## 38. Why a big chat would not open: a copy per chunk and a gigabyte per card
+
+The second layer of the same complaint. A chat of 36 486 records (93.6 MB in the
+database) on a phone either spun the indicator forever or crashed — and that read
+as "loaded incompletely" too.
+
+**Quadratic cost of a replay.** The transcript appended messages to a list, and
+every incoming chunk looked for its card with `items.indexOfFirst { … }` — across
+the whole list. On a replay of tens of thousands of records that is O(n²) on the
+main thread: not "slow", but effectively forever. On top of that, `publish()`
+redrew the entire feed per chunk. What was done:
+
+- the history replay is assembled into a **draft** (`staged[sessionId]`) instead of
+  the live feed: while it runs, the screen keeps its previous content and the
+  finished feed is put in with a single swap;
+- replay events do not publish the draft outward per chunk;
+- the card lookup scans the first `TAIL_SCAN = 64` positions from the end and only
+  makes a full pass when the window holds nothing (and if the feed is shorter than
+  the window it returns `-1` right away). A card being appended to right now sits
+  near the end of the feed almost always, so in a normal turn this is one check
+  instead of a walk over the whole chat. The semantics did not change: the fallback
+  is the same `indexOfFirst` that used to be the only path. There is a separate
+  test for a feed of 80+ cards.
+
+**One tool call weighed more than the whole screen.** goose puts the full output
+into `tool_call`: on the live database 11 messages are heavier than 1 MB, the
+record is 3 419 552 characters. A Kotlin `String` is UTF-16, so such a card costs
+three times its byte size and gets copied once more on redraw. Enter
+`TOOL_TEXT_LIMIT = 8 000`: a tool body is cut with an honest marker
+`…[обрезано: всего N символов]` ("truncated: N characters in total") — a real
+number, not just "truncated". A tool body is not the agent's answer: people read it
+rarely and can always open it on the same PC. The answer text is deliberately **not**
+cut — that one is read in full.
+
+**Reasoning has its own cap.** `THOUGHT_TEXT_LIMIT = 30 000` per card. The card is
+collapsed by default (§30), a person reads it selectively, and meanwhile a long
+turn makes the goose accumulate thoughts chunk by chunk. Once a card hits the cap,
+further chunks are not appended to it — otherwise the marker would creep down the
+text with every chunk.
+
+**`android:largeHeap="true"`.** A one-off decision, not a safety net: replaying a
+93.6 MB chat means megabytes of UTF-16 at the same time. The default heap is not
+enough for it, and "the app crashed while opening a chat" is indistinguishable for
+the user from "the app lost half of the conversation".
+
+**Check.** `ProtocolDecodeTest` — "huge tool output is cut while decoding"
+(200 000 characters → ≤ 8 000 plus a marker naming the original size) and
+"clampToolText spares short values and names the real size" (the boundary is
+inclusive: exactly at the limit we do not cut). `TranscriptTest` — "мысль
+перестаёт расти на пределе" (a thought stops growing at the cap) and "кусок мысли
+находит свою карточку в глубине ленты" (a thought fragment finds its card deep in
+the feed).
+
+## 39. Progress from another client: why polling and not a subscription
+
+The task: start a job on the PC and see it move from the phone, without restarting
+the app.
+
+**There is nothing to subscribe to.** Verified with a live run against goose
+1.65.0: if two clients hold the same ACP connection and the second one opens the
+same session, the server does **not** broadcast `session/update` to the second
+client. It hands the events to whoever called `session/prompt`, and that is all.
+There is no `session/live` method on the server (`-32601 METHOD_NOT_FOUND`), and
+the stable part of the protocol says nothing about "watching somebody else's run".
+So the only way to learn the truth is to ask.
+
+**The question goes to `_goose/unstable/session/info`.** The answer is the session
+record, and inside it `_meta.messageCount` (how many records the history holds) and
+`_meta.goose.activeRunId` (whose run is in progress). Nothing is cheaper: a full
+history reload per poll would cost tens of megabytes. A growing counter means "the
+feed changed", a non-empty `activeRunId` means "a run is going". During a run with
+tool calls messageCount grows 1 → 3 → 5 → 7 → 9, so the indicator comes alive
+within seconds.
+
+**The polling cadence.** The first tick is 4 s after entering a chat (give the live
+stream a chance to land if this is our own turn). While a foreign run is arriving
+from the server — the same 4 s: it matters that a person sees movement. At rest —
+25 s: more often makes no sense, and it grinds the battery and the data plan.
+
+**Auto-reload does not always engage.** Reloading a history is a heavy operation
+and it has four limiters: no other load is running (`refreshing`), the connection is
+ready, this is not our own run (otherwise we would overwrite the live stream), and
+the history is no bigger than `AUTO_RELOAD_MAX_MESSAGES = 3 000` records. The
+threshold comes from our own distribution: over 72 sessions the median is 84.5
+records, p90 is 2 297, the maximum 36 486. So 3 000 means "an ordinary chat
+refreshes itself", a giant one only by button. The fifth limiter is time:
+`AUTO_RELOAD_MIN_MS = 10 000`. Without it, during a foreign run the counter grows
+every second, "it grew" is truthfully true at each step, and you get a loop of
+reloading the whole conversation every 4 s. The indicator stays alive regardless —
+it is drawn from the same response as the counter.
+
+**The "Refresh" button.** It appears exactly where the automatic path declined on
+purpose: on large chats when the history changed, and on large chats during a
+foreign run. A manual load is not limited by size — a person decided that waiting
+is unacceptable, and the same person pays for it in traffic.
+
+**The "Stop" button is human-only.** `session/cancel` is a notification, and it
+also drops a foreign run: in the live run a second client cancelled the first
+client's job and that one got `stopReason: cancelled`. A client has no right to
+silently cancel somebody else's work, so this is a button and not an automation;
+after a press the feed gets a `watch_stop_notice`.
+
+**While a foreign run is going, the composer is blocked.** A message cannot be sent
+into a session with an active run — the server answers
+`-32602 Invalid params / session already has active run \`run_…\`; use
+_goose/unstable/session/steer` in 0.0 s. The client does not wait for that answer:
+the composer is closed in advance, and the error text is translated in
+`explainDrop` in case of a race (the foreign run started in the very second we
+pressed send). `_goose/unstable/session/steer` was deliberately **not**
+implemented: its parameter shape is not documented, it requires an `expectedRunId`
+and it does not cancel the old question — the job "fix the question and run it
+again" is solved by editing with a rewind (§36), not by mixing text in.
+
+**When the polling stops.** For exactly one reason: the server answered `-32601` —
+it has no `session/info` method, and poking it every few seconds is pointless until
+the next time you enter the chat. Every other error — a drop, a timeout, an
+overload — costs one skipped tick. It used to be different: three errors in a row
+killed the watcher until the Activity restarted, and after a short network outage
+the phone stopped seeing foreign runs until the evening.
+
+**A baseline, not trust.** The record count from the server is compared with what
+is rendered (`renderedCounts`); if there is no baseline — the server was silent
+during our load — it gets caught silently, otherwise the next comparison would
+count everything that followed as growth. After every load the baseline is written
+exactly as it arrived (why not `maxOf` — §37).
+
+**Check.** `AcpClientTest` — "session signals expose record count and a foreign
+run", "empty active run is not a run" (an empty string in `activeRunId` is not a
+run), "a server without session info says so and the client survives"
+(`-32601` propagates, `sessionWorkingDir` does not throw, the connection stays
+alive). The whole `syncBanner` strip is only visible on a real phone: it is about
+two devices at once.

@@ -400,6 +400,19 @@ class AcpClient(
      * session/update, поэтому вокруг ставим рамки [AcpEvent.ReplayStarted] и
      * [AcpEvent.ReplayFinished], чтобы UI мог очистить транскрипт.
      */
+    /**
+     * Запрос истории сессии.
+     *
+     * Рамки [AcpEvent.ReplayStarted]/[AcpEvent.ReplayFinished] окружают проигрыш
+     * на обоих путях — и когда `session/load` ответил, и когда нет. Второй путь
+     * важнее, чем кажется: куски истории приходят отдельными уведомлениями, и
+     * без закрытия рамки клиент остался бы с черновиком, в который верят до
+     * следующих событий.
+     *
+     * [AcpEvent.ReplayFinished.aborted] говорит, что до конца мы не дошли:
+     * таймаут на большой истории, обрыв транспорта или отмена корутины того,
+     * кто ждал ответ.
+     */
     suspend fun loadSession(sessionId: String, cwd: String): SessionSnapshot {
         push(AcpEvent.ReplayStarted(sessionId))
         try {
@@ -414,7 +427,7 @@ class AcpClient(
             push(AcpEvent.ReplayFinished(sessionId))
             return snapshot
         } catch (t: Throwable) {
-            push(AcpEvent.ReplayFinished(sessionId))
+            push(AcpEvent.ReplayFinished(sessionId, aborted = true))
             throw t
         }
     }
@@ -461,19 +474,51 @@ class AcpClient(
     }
 
     /**
-     * Рабочая директория сессии по мнению сервера (`_goose/unstable/session/info`).
+     * Запись сессии с сервера (`_goose/unstable/session/info`).
      *
-     * Ответ содержит всю запись сессии, отсюда берём одно поле `cwd`. Возвращаем
-     * null, если сервер метода не знает или поля нет: вызывающий кода на это не
-     * проверяет, а остаётся на значении из `session/list`.
+     * Метод goose не объявляет в capabilities, поэтому про возможность судить
+     * нечем: на неизвестном сервере прилетает `METHOD_NOT_FOUND`, и решение,
+     * что с этим делать, принимает вызывающий — одному хватит null, другому
+     * важно перестать опрашивать сервер совсем.
      */
-    suspend fun sessionWorkingDir(sessionId: String): String? {
+    private suspend fun sessionInfo(sessionId: String): JsonObject? {
         val result = call(
             "_goose/unstable/session/info",
             buildJsonObject { put("sessionId", sessionId) },
             timeoutMs = defaultTimeoutMs,
         ) as? JsonObject ?: return null
-        return result.obj("session")?.str("cwd")?.takeIf { it.isNotBlank() }
+        return result.obj("session")
+    }
+
+    /**
+     * Рабочая директория сессии по мнению сервера (`_goose/unstable/session/info`).
+     *
+     * Это проба, а не требование: не ответила — возвращаем null и живём с тем,
+     * что уже знаем.
+     */
+    suspend fun sessionWorkingDir(sessionId: String): String? =
+        runCatching { sessionInfo(sessionId)?.str("cwd")?.takeIf { it.isNotBlank() } }.getOrNull()
+
+    /**
+     * Признаки жизни сессии: идёт ли ход и сколько в истории сообщений.
+     *
+     * Единственный дешёвый способ заметить, что чат изменил другой клиент, —
+     * полная перезагрузка истории на каждый опрос стоила бы десятки мегабайт.
+     *
+     * Бросает [AcpRemoteException] с [RpcCodes.METHOD_NOT_FOUND], если сервер о
+     * таком методе не слышал (goose до 1.65), и остальные ошибки транспорта —
+     * вызывающий сам решает, отказаться от наблюдения или пропустить такт.
+     */
+    suspend fun sessionSignals(sessionId: String): SessionSignals {
+        val session = sessionInfo(sessionId) ?: return SessionSignals(null, null, null, null, null)
+        val meta = session.obj("_meta")
+        return SessionSignals(
+            messageCount = meta?.longValue("messageCount"),
+            activeRunId = meta?.obj("goose")?.str("activeRunId")?.takeIf { it.isNotBlank() },
+            updatedAt = session.str("updatedAt"),
+            title = session.str("title")?.takeIf { it.isNotBlank() },
+            cwd = session.str("cwd")?.takeIf { it.isNotBlank() },
+        )
     }
 
     /**

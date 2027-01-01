@@ -182,9 +182,21 @@
     <string name="edit_history_kept">The server did not rewind the conversation: the edit goes as a new message, earlier answers stay in context</string>
     <string name="message_edited">edited</string>
     <string name="link_no_browser">No app can open this link — the address was copied</string>
+    <string name="watch_running">A task is running from another client</string>
+    <string name="watch_updated">The conversation changed on the server</string>
+    <string name="watch_reload">Reload</string>
+    <string name="watch_stop">Stop</string>
+    <string name="watch_stop_notice">Stop requested — the task on the server finishes shortly</string>
+    <string name="err_remote_run">Another client is already running a task in this chat — wait for it to finish or stop it with the button above the input</string>
 
     <plurals name="attach_limit">
         <item quantity="one">Up to %1$d file per message</item>
         <item quantity="other">Up to %1$d files per message</item>
+    </plurals>
+
+    <!-- Счётчик записей на полоске синхронизации: в английском одна форма для «1». -->
+    <plurals name="watch_records">
+        <item quantity="one">%1$d entry in history</item>
+        <item quantity="other">%1$d entries in history</item>
     </plurals>
 </resources>

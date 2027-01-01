@@ -95,7 +95,31 @@ sealed class Update {
         }
 
         private fun chunkText(update: JsonObject): String? =
-            contentBlockText(update.obj("content"))
+            contentBlockText(update.obj("content")) ?: placeholderText(update.obj("content"))
+
+        /**
+         * Вложения без текста.
+         *
+         * `contentBlockText` для картинки отдаёт `uri`, а для `resource_link` —
+         * имя; если сервер прислал блок без обоих полей, он превращался в null,
+         * и `?.let` молча выбрасывал сообщение целиком. Пропущенная реплика —
+         * это «диалог загрузился не весь», поэтому вместо исчезновения оставляем
+         * заглушку: пустое сообщение в ленте хуже, чем понятная строчка.
+         *
+         * Ветки картинки и аудио дублируют то, что уже делает `contentBlockText`:
+         * нам не важно, кто именно поставил подпись, — важно, что сообщение не
+         * исчезнет при следующей правке разбора.
+         */
+        private fun placeholderText(content: JsonObject?): String? {
+            val type = content?.str("type") ?: return null
+            if (content.str("text")?.isNotEmpty() == true) return null
+            return when (type) {
+                "image" -> "[изображение]"
+                "audio" -> "[аудио]"
+                "resource", "resource_link" -> "[вложение]"
+                else -> null
+            }
+        }
 
         private fun planEntries(update: JsonObject): List<PlanEntry> =
             update.objects("entries").mapNotNull { entry ->
@@ -150,8 +174,15 @@ sealed class AcpEvent {
     /** История сессии начала проигрываться (session/load). */
     data class ReplayStarted(val sessionId: String) : AcpEvent()
 
-    /** История сессии проиграна. */
-    data class ReplayFinished(val sessionId: String) : AcpEvent()
+    /**
+     * История сессии перестала проигрываться (session/load).
+     *
+     * [aborted] — проигрыш оборвался (таймаут, обрыв связи, отмена). Это не
+     * формальность: собранная к этому моменту лента неполная, и показать её —
+     * значит оставить человека с «диалог загрузился не весь» вместо того, что
+     * у него уже было на экране.
+     */
+    data class ReplayFinished(val sessionId: String, val aborted: Boolean = false) : AcpEvent()
 
     /** Служебное сообщение для отладки/лога соединения. */
     data class Verbose(val text: String) : AcpEvent()

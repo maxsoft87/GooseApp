@@ -184,6 +184,32 @@ data class SessionInfo(
 
 data class SessionListPage(val sessions: List<SessionInfo>, val nextCursor: String?)
 
+/**
+ * Дешёвые признаки жизни сессии из `_goose/unstable/session/info`.
+ *
+ * Нужны потому, что goose не рассылает ход одной сессии нескольким клиентам:
+ * живой прогон показал, что второй сокет, открывший ту же сессию через
+ * `session/load`, не получил ни одного `session/update`, пока первый клиент
+ * стримил ответ. Единственный способ видеть задачу, запущенную на ПК, —
+ * опрашивать сервер и перезапрашивать историю. Чтобы опрос не стоил полной
+ * загрузки чата, сервер отдаёт два дешёвых поля:
+ *
+ * - `activeRunId` — идёт ли сейчас ход (проверено: он появляется, когда задачу
+ *   запустил другой клиент, и гаснет после `end_turn`);
+ * - `messageCount` — сколько записей в истории; во время хода с инструментами
+ *   он растёт 1 → 3 → 5 → 7 → 9, то есть по одной на каждое завершённое
+ *   сообщение, и по нему видно, что чат изменился, не читая саму историю.
+ *
+ * Все поля могут быть null: старый сервер метода не знает или не кладёт `_meta`.
+ */
+data class SessionSignals(
+    val messageCount: Long?,
+    val activeRunId: String?,
+    val updatedAt: String?,
+    val title: String?,
+    val cwd: String?,
+)
+
 /** Режим сессии (agent / approve / chat и т.п. — что отдаст goose). */
 data class SessionMode(val id: String, val name: String, val description: String?)
 
@@ -327,10 +353,10 @@ data class ToolCallView(
                 name = obj.str("name"),
                 kind = ToolKind.from(obj.str("kind")),
                 status = ToolStatus.from(obj.str("status")),
-                text = text,
+                text = clampToolText(text),
                 diffPath = diffPath,
-                diffOld = diffOld,
-                diffNew = diffNew,
+                diffOld = clampToolText(diffOld),
+                diffNew = clampToolText(diffNew),
                 locations = obj.objects("locations").mapNotNull { it.str("path") },
                 rawInputSummary = summarize(obj["rawInput"]),
                 rawOutputSummary = summarize(obj["rawOutput"]),
@@ -434,6 +460,25 @@ fun imageBlock(image: PromptImage): JsonObject = buildJsonObject {
 }
 
 /** Короткая человекочитаемая сводка по произвольному JSON (для карточки). */
+/**
+ * Потолок текста в карточке инструмента.
+ *
+ * Goose кладёт в один `tool_call` вывод целых файлов: по живой базе — 11
+ * сообщений тяжелее 1 МБ, рекордное 3 419 552 символа. На телефоне такая
+ * карточка стоит втрое дороже своего размера (Kotlin String — UTF-16), а
+ * при открытии чата проигрывается целиком: на чате в 90 МБ это верный
+ * OutOfMemory, то есть «диалог загрузился не весь». Тело инструмента — не
+ * ответ агента, его читают редко и всегда можно открыть на том же ПК, поэтому
+ * режем, но честно: цифра в маркере настоящая.
+ */
+const val TOOL_TEXT_LIMIT = 8_000
+
+/** Отрезать хвост длинного текста карточки, сохранив размер оригинала в маркере. */
+fun clampToolText(value: String?, limit: Int = TOOL_TEXT_LIMIT): String? {
+    if (value == null || value.length <= limit) return value
+    return value.take(limit) + "\n…[обрезано: всего ${value.length} символов]"
+}
+
 fun summarize(element: JsonElement?, limit: Int = 2000): String? {
     if (element == null || element is JsonNull) return null
     val text = when (element) {

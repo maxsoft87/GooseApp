@@ -151,6 +151,102 @@ class AcpClientTest {
         assertTrue(started in 0..<firstChunk, "ReplayStarted обязан идти раньше чанков истории")
     }
 
+    @Test
+    fun `load that fails closes the replay as aborted`() = fixture { agent ->
+        awaitReady()
+        agent.loadFailure = RpcCodes.INTERNAL_ERROR to "история не читается"
+
+        assertThrows(AcpRemoteException::class.java) {
+            runBlocking { client.loadSession("sess-1", "/srv/project") }
+        }
+
+        // Рамка реплея обязана закрыться и на ошибке, иначе клиент останется на
+        // черновике. Флаг `aborted` — единственный способ для UI отличить
+        // оборванный проигрыш от удачного: показывать его нельзя.
+        val finished = events.filterIsInstance<AcpEvent.ReplayFinished>()
+        assertEquals(1, finished.size, "реплей закрывается ровно один раз")
+        assertTrue(assertNotNull(finished.firstOrNull()).aborted, "проигрыш обязан помечаться оборванным")
+        assertFalse(
+            events.any { it is AcpEvent.SessionUpdate },
+            "при отказе загрузки чанков истории быть не должно",
+        )
+        assertTrue(client.link.value.ready, "отказ загрузки истории не рвёт соединение")
+    }
+
+    /* ------------------------------------------------------------------ *
+     * Признаки жизни сессии — единственный способ увидеть чужой ход
+     * ------------------------------------------------------------------ */
+
+    @Test
+    fun `session signals expose record count and a foreign run`() = fixture { agent ->
+        awaitReady()
+        agent.messageCount = 9L
+        agent.activeRunId = "run_7c1"
+
+        val signals = assertNotNull(blocking { client.sessionSignals("sess-1") })
+        assertEquals(9L, signals.messageCount)
+        assertEquals("run_7c1", signals.activeRunId)
+        assertEquals("/srv/project", signals.cwd)
+        assertEquals("Тестовая сессия", signals.title)
+        assertEquals("2026-12-21T10:00:00Z", signals.updatedAt)
+        assertEquals("sess-1", agent.paramsOf("_goose/unstable/session/info").str("sessionId"))
+    }
+
+    @Test
+    fun `empty active run is not a run`() = fixture { agent ->
+        awaitReady()
+        agent.messageCount = 3L
+        agent.activeRunId = ""
+
+        val signals = assertNotNull(blocking { client.sessionSignals("sess-1") })
+        assertEquals(3L, signals.messageCount)
+        assertNull(signals.activeRunId, "пустой activeRunId — это не идущий ход")
+    }
+
+    @Test
+    fun `a server without session info says so and the client survives`() = fixture { agent ->
+        awaitReady()
+        agent.infoUnsupported = true
+
+        // `_goose/unstable/session/info` goose не объявляет в capabilities, поэтому
+        // про него судят только по ответу. Ошибку отдаём наружу: наблюдателю важно
+        // именно это — на старом сервере опрос прекращается, а не повторяется.
+        val error = assertThrows(AcpRemoteException::class.java) {
+            runBlocking { client.sessionSignals("sess-1") }
+        }
+        assertEquals(RpcCodes.METHOD_NOT_FOUND, error.code)
+        assertNull(blocking { client.sessionWorkingDir("sess-1") }, "проба директории не бросает")
+        assertTrue(client.link.value.ready, "method not found не должен рвать связь")
+    }
+
+    @Test
+    fun `list sessions hands the cursor back to the caller`() = fixture { agent ->
+        awaitReady()
+        agent.listNextCursor = "page-2"
+        agent.listTail = listOf(
+            buildJsonObject {
+                put("sessionId", "sess-2")
+                put("cwd", "/srv/other")
+                put("title", "Второй чат")
+                put("updatedAt", "2026-12-21T09:00:00Z")
+            },
+        )
+
+        val first = blocking { client.listSessions() }
+        assertEquals(listOf("sess-1"), first.sessions.map { it.sessionId })
+        assertEquals("page-2", first.nextCursor)
+
+        val second = blocking { client.listSessions(cursor = "page-2") }
+        assertEquals(listOf("sess-2"), second.sessions.map { it.sessionId })
+        assertNull(second.nextCursor, "последняя страница курсора не несёт")
+
+        assertEquals(
+            listOf(null, "page-2"),
+            agent.calls("session/list").map { it.obj("params")?.str("cursor") },
+            "клиент обязан дослать курсор обратно",
+        )
+    }
+
     /* ------------------------------------------------------------------ *
      * Ход агента
      * ------------------------------------------------------------------ */

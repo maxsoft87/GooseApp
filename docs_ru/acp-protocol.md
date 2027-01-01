@@ -91,14 +91,14 @@ ACP — это JSON-RPC 2.0 поверх HTTP/WebSocket. Сервер отдаё
 | `authenticate` | `authenticate(methodId, env)` | 30 с | `env` — пару ключ/значение, обычно пусто |
 | `session/new` | `newSession(cwd)` | | возвращает `sessionId` + снимок |
 | `session/load` | `loadSession(id, cwd)` | | переигрывает историю, причём **до** ответа — см. ниже |
-| `session/list` | `listSessions(cwd?, cursor?)` | | постранично, см. ниже |
+| `session/list` | `listSessions(cwd?, cursor?)` | | постранично через `nextCursor`, см. ниже |
 | `session/delete` | `deleteSession(id)` | | |
 | `session/close` | `closeSession(id)` | notification | ответа нет |
-| `session/cancel` | `cancel(id)` | notification | отмена текущего хода |
+| `session/cancel` | `cancel(id)` | notification | отмена текущего хода; **снимает и чужой ход** — см. «Ход с другого клиента» |
 | `session/prompt` | `prompt(id, blocks)` | **без таймаута** | долгий ход |
 | `session/set_mode` | `setMode(id, modeId)` | | |
 | `session/set_config_option` | `setConfigOption` / `setConfigBool` | | скаляр в `value`, см. «Настройки сессии» |
-| `_goose/unstable/session/info` | `sessionWorkingDir(id)` | 30 с | `cwd` сессии по мнению сервера, см. ниже |
+| `_goose/unstable/session/info` | `sessionSignals(id)` / `sessionWorkingDir(id)` | 30 с | `cwd` и сигналы хода (`_meta.messageCount`, `_meta.goose.activeRunId`), см. ниже |
 | `_goose/unstable/session/working-dir/update` | `updateWorkingDir(id, dir)` | 30 с | смена рабочей директории живой сессии |
 | `_goose/unstable/session/export` | `userMessageMarks(id)` | 30 с | JSON сессии строкой, см. «Экспорт и откат истории» |
 | `_goose/unstable/session/conversation/truncate` | `truncateConversation(id, from)` | 30 с | удаляет записи с `created >= from` |
@@ -165,6 +165,15 @@ image-блока присылает `type: "image"` без поля `data` (ил
 Практическое следствие, об которое мы споткнулись: **свежесозданная пустая
 сессия в списке отсутствует**. Она появляется только после первого сообщения.
 
+Второе следствие того же `SESSION_LIST_PAGE_SIZE` — страницы. Когда записей
+больше 50, ответ несёт `nextCursor`; без него в руках у клиента ровно первая
+пятидесятка, и «пропавший» чат выглядит потерянным. Обёртка `listSessions`
+возвращает `SessionListPage(sessions, nextCursor)`, курсор шлётся только когда он
+не пустой, а `GooseConnection.refreshSessions()` идёт по курсорам до
+`SESSION_PAGES_MAX = 20` страниц и останавливается, если сервер вернул тот же
+курсор, что мы послали (топтание на месте). Подробности —
+[decisions.md §37](decisions.md).
+
 Поэтому список сессий — не источник истины про «что открыто прямо сейчас»:
 свежую сессию клиент держит у себя и поднимает её в списке сам
 (`touchSession`), а не ждёт, пока сервер её покажет.
@@ -185,6 +194,10 @@ image-блока присылает `type: "image"` без поля `data` (ил
 | `_goose/unstable/session/working-dir/update` | `{"sessionId": …, "workingDir": "…"}` | `{}` |
 | `_goose/unstable/session/info` | `{"sessionId": …}` | `{"session": {sessionId, cwd, title, updatedAt, _meta}}` |
 
+В `_meta` у записи сессии, кроме прочего, живут два поля, на которых держится
+наблюдение за чужим ходом: `messageCount` (число записей в истории) и
+`goose.activeRunId` (идентификатор идущего прогона; пустая строка — прогона нет).
+
 Что показал прогон и что из этого следует для клиента:
 
 - **Поля строго camelCase.** `working_dir` и `workingDir` — не синонимы: с
@@ -204,6 +217,17 @@ image-блока присылает `type: "image"` без поля `data` (ил
   другого клиента, спрашивать надо сервер. Клиент берёт путь из `session/list`
   (он уже приезжает при входе) и только при его отсутствии дергает
   `session/info`.
+- **`session/info` — ещё и сигналы хода.** `messageCount` меняется по мере роста
+  истории (во время хода с инструментами промерено 1 → 3 → 5 → 7 → 9),
+  `goose.activeRunId` непустой, пока прогон жив. Это единственное дёшево читаемое
+  окно в чужой ход: полная перезагрузка истории на каждый опрос стоила бы десятки
+  мегабайт. `sessionSignals(id)` в `AcpClient.kt` читает ровно эти поля и ничего
+  не выдумывает: пустая строка в `activeRunId` — не ход.
+- **В сессию с активным прогоном второй `prompt` не проходит.** Ответ приходит за
+  0,0 с: `-32602 Invalid params`, а в `data` —
+  `session already has active run \`run_…\`; use _goose/unstable/session/steer`.
+  Клиент на это опирается: поле ввода закрывается до отправки, а текст ошибки
+  переведён в `explainDrop` на случай гонки.
 
 Листинга файловой системы ни в стабильной части, ни в unstable нет:
 `_goose/unstable/tools/list` отдаёт инструменты агента (46 КБ JSON на 1.64.0), а
@@ -386,6 +410,22 @@ goose когда-нибудь примет вложенный вид — тог�
 новое поле и тихо его проглотить (тип `Skipped` существует именно для этого, и
 он покрыт тестом).
 
+### Ход с другого клиента: рассылки нет
+
+Прозвучало живьём на goose 1.65.0: если тот же `goose serve` держат два клиента и
+второй открыл ту же сессию (`session/load` прошёл), сервер **не** шлёт второму
+`session/update` от чужого `session/prompt`. События уходят только тому, кто вызвал
+prompt. Метода «подписаться» нет: `session/live` — `-32601 METHOD_NOT_FOUND`, и в
+стабильной части протокола про слепое наблюдение ничего нет.
+
+Отсюда два следствия. Первое: ходить за правдой надо в
+`_goose/unstable/session/info` (сигналы выше) — это единственный работающий
+межклиентский примитив, и он опрос, а не подписка. Второе: `session/cancel` —
+уведомление без привязки к автору, поэтому оно отменяет и чужой ход (в прогоне
+второй клиент снял задачу первого, тот получил `stopReason: cancelled`). Клиент
+использует это только по явной кнопке «Остановить»: молча отменять чужую работу
+нельзя. Разбор — [decisions.md §39](decisions.md).
+
 ### `session/request_permission` (запрос, ждёт ответа)
 
 Агент останавливается и ждёт. Приходит `PermissionRequest` с `requestId`
@@ -405,7 +445,9 @@ UI подписан на один `SharedFlow` (`AcpClient.events`), а не н�
 `PermissionNeeded` · `ReplayStarted` / `ReplayFinished` · `Verbose`.
 
 `Replay*` обрамляют переигровку истории при `session/load`, чтобы чат не
-мигал halfway.
+мигал halfway. У `ReplayFinished` есть `aborted`: на ошибке или обрыве он `true`,
+и ленту в этом случае не подменяют — недоигранный проигрыш не должен притворяться
+историей (§37).
 
 `Disconnected` при активном ходе не дублирует ошибку: `TurnFailed` уже
 показал причину, и второй тост поверх был бы шумом.
@@ -416,3 +458,8 @@ UI подписан на один `SharedFlow` (`AcpClient.events`), а не н�
 псевдотерминал на клиенте). Оба объявляются способностями на `initialize`, мы их
 не заявляем — значит сервер их не зовёт. Подробности и цена —
 [roadmap.md](roadmap.md).
+
+Из unstable не реализован `_goose/unstable/session/steer` (подмешать текст в
+идущий ход): форма параметров в документации не описана, он требует `expectedRunId`
+и старый вопрос не отменяет. Задача «исправить вопрос и запустить заново» решается
+правкой с откатом истории (§36), а не подмешиванием.

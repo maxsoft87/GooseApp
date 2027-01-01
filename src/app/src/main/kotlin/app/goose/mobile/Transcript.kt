@@ -5,6 +5,7 @@ import app.goose.acp.ToolCallView
 import app.goose.acp.ToolKind
 import app.goose.acp.ToolStatus
 import app.goose.acp.Update
+import app.goose.acp.clampToolText
 
 /** Тип строки транскрипта — от него зависит layout в [ChatAdapter]. */
 enum class ItemKind { USER, AGENT, THOUGHT, TOOL, PLAN, ERROR, NOTICE }
@@ -289,23 +290,55 @@ class Transcript {
         if (text.isEmpty()) return
         val id = turnThought
         if (id != null) {
-            val index = items.indexOfFirst { it.id == id }
+            val index = indexOfTail { it.id == id }
             if (index >= 0) {
                 val old = items[index]
+                // Дальше не растём: см. [THOUGHT_TEXT_LIMIT]. Маркер обрезки
+                // ставит clampToolText, и стоит он ровно один раз: как только
+                // длина дошла до предела, новые куски сюда уже не приходят.
+                if (old.text.length >= THOUGHT_TEXT_LIMIT) return
                 val sep = if (thoughtGap && old.text.isNotEmpty() && !old.text.endsWith("\n")) "\n\n" else ""
-                items[index] = old.copy(text = old.text + sep + text, streaming = true)
+                items[index] = old.copy(
+                    text = clampToolText(old.text + sep + text, THOUGHT_TEXT_LIMIT) ?: (old.text + sep + text),
+                    streaming = true,
+                )
                 thoughtGap = false
                 return
             }
         }
-        val fresh = ChatItem(id = nextId(), kind = ItemKind.THOUGHT, text = text, streaming = true)
+        val fresh = ChatItem(
+            id = nextId(),
+            kind = ItemKind.THOUGHT,
+            text = clampToolText(text, THOUGHT_TEXT_LIMIT) ?: text,
+            streaming = true,
+        )
         items += fresh
         turnThought = fresh.id
         thoughtGap = false
     }
 
+    /**
+     * Индекс карточки по условию, перебирая ленту с конца.
+     *
+     * Поиск работает на каждый пришедший кусок: ответ ищут по id открытой
+     * карточки, карточку инструмента — по идентификатору инструмента, и на
+     * проигрыше гигантской истории таких проходов тысячи. Карточка, которую
+     * сейчас дописывают, почти всегда стоит рядом с концом ленты, поэтому
+     * первые [TAIL_SCAN] позиций смотрим напрямую: на обычном ходе это одна
+     * проверка вместо прохода по всему чату. Дальше — обычный полный поиск, он
+     * был единственным и раньше, так что поведение от этого не меняется.
+     */
+    private fun indexOfTail(predicate: (ChatItem) -> Boolean): Int {
+        for (offset in 0 until minOf(items.size, TAIL_SCAN)) {
+            val index = items.lastIndex - offset
+            if (predicate(items[index])) return index
+        }
+        if (items.size <= TAIL_SCAN) return -1
+        return items.indexOfFirst(predicate)
+    }
+
     private fun replace(id: String, block: (ChatItem) -> ChatItem) {
-        val index = items.indexOfFirst { it.id == id }
+        val index = indexOfTail { it.id == id }
         if (index >= 0) items[index] = block(items[index])
     }
 
@@ -313,7 +346,7 @@ class Transcript {
         if (text.isEmpty()) return
         val id = openId
         if (id != null) {
-            val index = items.indexOfFirst { it.id == id && it.kind == kind }
+            val index = indexOfTail { it.id == id && it.kind == kind }
             if (index >= 0) {
                 val old = items[index]
                 items[index] = old.copy(text = old.text + text, streaming = true)
@@ -326,7 +359,7 @@ class Transcript {
     }
 
     private fun upsertTool(tool: ToolCallView) {
-        val index = items.indexOfFirst { it.kind == ItemKind.TOOL && it.tool?.id == tool.id }
+        val index = indexOfTail { it.kind == ItemKind.TOOL && it.tool?.id == tool.id }
         if (index < 0) {
             items += ChatItem(id = nextId(), kind = ItemKind.TOOL, tool = tool)
             return
@@ -342,7 +375,7 @@ class Transcript {
             return
         }
         val id = openPlan
-        if (id != null && items.any { it.id == id }) {
+        if (id != null && indexOfTail { it.id == id } >= 0) {
             replace(id) { it.copy(entries = entries) }
             return
         }
@@ -367,5 +400,27 @@ class Transcript {
             rawInputSummary = next.rawInputSummary ?: old.rawInputSummary,
             rawOutputSummary = next.rawOutputSummary ?: old.rawOutputSummary,
         )
+    }
+
+    companion object {
+        /**
+         * Предел текста рассуждений в одной карточке.
+         *
+         * Рассуждения — внутренняя кухня агента: карточка свёрнута по умолчанию,
+         * и человек читает её выборочно. Между тем в длинном ходе Goose набирает
+         * мысли одними кусками: в реальной сессии на 36 тысяч записей это
+         * мегабайты UTF-16 в одном ChatItem, которые ещё и копируются при каждой
+         * перерисовке. Ответ агента и тела инструментов под своими пределами,
+         * текст ответа намеренно не режем — его читают целиком.
+         */
+        const val THOUGHT_TEXT_LIMIT = 30_000
+
+        /**
+         * Сколько последних карточек просматривает [indexOfTail] до полного
+         * поиска. Ход goose чередует карточку рассуждений, карточки инструментов
+         * и ответ — их обычно меньше десятка, так что запас здесь на порядок, а
+         * стоит он максимум шестьдесят сравнений.
+         */
+        private const val TAIL_SCAN = 64
     }
 }

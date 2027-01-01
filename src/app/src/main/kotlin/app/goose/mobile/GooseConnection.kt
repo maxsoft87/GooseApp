@@ -4,6 +4,7 @@ import android.app.Application
 import android.content.Intent
 import android.net.ConnectivityManager
 import android.net.Network
+import android.os.SystemClock
 import androidx.core.content.ContextCompat
 import app.goose.acp.AcpClient
 import app.goose.acp.AcpEvent
@@ -85,6 +86,32 @@ data class SessionMeta(
         }
 }
 
+/**
+ * Что видит полоска над полем ввода, когда чат открыт на телефоне, а жить он
+ * может от задачи, запущенной на ПК.
+ *
+ * Goose не рассылает ход сессии второму подключению — живой прогон это показал:
+ * клиент, открывший ту же сессию через `session/load`, не дождался ни одного
+ * `session/update`, пока первый клиент стримил ответ. Поэтому про чужой ход
+ * узнают опросом `_goose/unstable/session/info`, а не подпиской.
+ */
+data class WatchState(
+    val sessionId: String,
+
+    /** На сервере идёт ход, запущенный не отсюда. */
+    val remoteRunning: Boolean,
+
+    /** Сколько записей в истории по мнению сервера. */
+    val messages: Long?,
+
+    /**
+     * История изменилась, но сами мы её не тянем: чат слишком большой, и
+     * `session/load` на нём стоил бы десятки мегабайт. Полоска в этом случае
+     * становится кнопкой.
+     */
+    val manualReload: Boolean,
+)
+
 /** Зачем живёт страж соединения — от этого зависит, будить ли CPU. */
 enum class KeeperMode {
     /** Нечего держать: соединения нет и хода нет. */
@@ -161,6 +188,46 @@ class GooseConnection(private val app: Application) {
     private val metas = mutableMapOf<String, SessionMeta>()
     private val metaFlows = mutableMapOf<String, MutableStateFlow<SessionMeta>>()
 
+    /**
+     * Черновик проигрываемой истории.
+     *
+     * `session/load` присылает историю пачкой уведомлений между `ReplayStarted`
+     * и `ReplayFinished`. Раньше в этот момент живая лента очищалась и
+     * наполнялась на глазах: на коротком чате это выглядело как мигание, а на
+     * длинном — как «диалог загрузился не весь», потому что посреди проигрыша
+     * пользователь видел пустоту или половину. Теперь история собирается в
+     * отдельный [Transcript] и меняется одним движением, когда сервер досмотрел
+     * до конца; при неудачной загрузке старая лента остаётся на экране.
+     */
+    /**
+     * Сессии, чья история уже лежит в памяти. Нужна ровно одна проверка:
+     * `session/load` на гиганте стоит десятки мегабайт, поэтому второй заход в
+     * ту же сессию обязан быть пустым вызовом, а не второй загрузкой
+     * (см. [ensureHistory]).
+     */
+    private val loaded = mutableSetOf<String>()
+
+    private val staged = mutableMapOf<String, Transcript>()
+
+    /** Сколько записей в истории было на момент последней загрузки — база для опроса. */
+    private val renderedCounts = mutableMapOf<String, Long>()
+
+    /** Сессии, ход в которых запустил этот клиент: чужим активным ходом не считаются. */
+    private val localRuns = mutableSetOf<String>()
+
+    /** Открытый чат, за которым следим (пусто — экрана чата нет, опроса нет). */
+    private var watchSessionId: String? = null
+    private var watchJob: Job? = null
+
+    /** Когда слежение в последний раз само перезагружало историю. */
+    private var lastAutoReload = 0L
+
+    /** Одна перезагрузка за раз: опрос и ручная кнопка не должны грузить вдвоём. */
+    private var refreshing = false
+
+    private val _watch = MutableStateFlow<WatchState?>(null)
+    val watch: StateFlow<WatchState?> = _watch.asStateFlow()
+
     val agentInfo: Implementation? get() = _link.value.agent
     val capabilities: AgentCapabilities get() = _link.value.capabilities
     val isConnected: Boolean get() = _link.value.ready
@@ -220,6 +287,15 @@ class GooseConnection(private val app: Application) {
         _busy.value = emptySet()
         _pending.value = null
         droppedWhileOpen = false
+        // Слежение вешаем до самого конца: экран чата мог остаться открытым, и
+        // после пересборки транспорта его надо поднять заново (это делает
+        // обработчик Connected), а не ждать, пока пользователь сходит назад.
+        watchJob?.cancel()
+        watchJob = null
+        _watch.value = null
+        staged.clear()
+        localRuns.clear()
+        loaded.clear()
     }
 
     private fun requireClient(): AcpClient =
@@ -545,19 +621,47 @@ class GooseConnection(private val app: Application) {
             is AcpEvent.Connected -> scope.launch {
                 runCatching { refreshSessions() }
                 reloadAfterDrop()
+                // Экран чата мог пережить обрыв — возвращаем ему слежение.
+                watchSessionId?.let { attach(it) }
             }
 
-            is AcpEvent.ReplayStarted -> {
-                val transcript = transcript(event.sessionId)
-                transcript.clear()
-                transcript.replaying = true
-                publish(event.sessionId)
-            }
+            is AcpEvent.ReplayStarted ->
+                // Живую ленту не трогаем: история собирается в черновик и
+                // подменяет её одним движением на ReplayFinished.
+                staged[event.sessionId] = Transcript().apply { replaying = true }
 
             is AcpEvent.ReplayFinished -> {
-                transcript(event.sessionId).finishStreaming()
-                transcript(event.sessionId).replaying = false
-                publish(event.sessionId)
+                val draft = staged.remove(event.sessionId)
+                val feed = transcript(event.sessionId)
+                when {
+                    draft == null -> {
+                        // Проигрывания не было (или оно не дошло): обычная доводка стрима.
+                        val changed = feed.finishStreaming()
+                        feed.replaying = false
+                        if (changed) publish(event.sessionId)
+                    }
+
+                    event.aborted -> {
+                        // Самое опасное место: куски истории прилетают отдельными
+                        // уведомлениями, и к моменту обрыва черновик выглядит готовым
+                        // — просто в нём нет хвоста. Подменить им то, что человек уже
+                        // видел, значило бы «диалог загрузился не весь». Поэтому
+                        // черновик выбрасываем, ленту оставляем, а сессию помечаем
+                        // незагруженной: [ensureHistory] попробует ещё раз.
+                        loaded.remove(event.sessionId)
+                        val changed = feed.finishStreaming()
+                        feed.replaying = false
+                        if (changed) publish(event.sessionId)
+                    }
+
+                    else -> {
+                        draft.finishStreaming()
+                        draft.replaying = false
+                        transcripts[event.sessionId] = draft
+                        loaded.add(event.sessionId)
+                        publish(event.sessionId)
+                    }
+                }
             }
 
             is AcpEvent.SessionUpdate -> applyUpdate(event.update)
@@ -570,17 +674,23 @@ class GooseConnection(private val app: Application) {
                     transcript(event.sessionId).addError(app.getString(R.string.turn_refusal))
                     publish(event.sessionId)
                 }
+                endLocalRun(event.sessionId)
                 notifyTurn(event.sessionId, failed = false, detail = null)
             }
 
             is AcpEvent.TurnFailed -> {
                 transcript(event.sessionId).addError(event.message)
                 publish(event.sessionId)
+                endLocalRun(event.sessionId)
                 notifyTurn(event.sessionId, failed = true, detail = event.message)
             }
 
             is AcpEvent.Disconnected -> {
                 _pending.value = null
+                // Что лежало в ленте, больше не считается полным: на сервере за
+                // время обрыва могло дописаться. Отдаём долг обратно — экран чата
+                // попросит историю заново, когда связь станет ready.
+                loaded.clear()
                 droppedWhileOpen = openSessionId != null
                 // Если в момент обрыва шёл ход, о нём скажет sendMessage: висящий
                 // prompt падает с тем же_reason и сам ложит ошибку в транскрипт.
@@ -615,7 +725,7 @@ class GooseConnection(private val app: Application) {
             }
             else -> Unit
         }
-        if (transcript(sessionId).apply(update)) publish(sessionId)
+        if (sink(sessionId).apply(update)) publish(sessionId)
     }
 
     private fun onPermission(request: PermissionRequest) {
@@ -647,7 +757,19 @@ class GooseConnection(private val app: Application) {
     fun metaFlow(sessionId: String): StateFlow<SessionMeta> =
         metaFlows.getOrPut(sessionId) { MutableStateFlow(metas[sessionId] ?: SessionMeta()) }
 
+    /**
+     * Куда класть прибывающее обновление: в черновик проигрываемой истории,
+     * если `session/load` идёт, иначе в живую ленту.
+     */
+    private fun sink(sessionId: String): Transcript = staged[sessionId] ?: transcript(sessionId)
+
     private fun publish(sessionId: String) {
+        // Посреди проигрывания ленту на экране не меняем: пусть остаётся
+        // прежняя, полная версия. Новая встанет одной заменой в ReplayFinished.
+        // Заодно это снимает главную цену загрузки: `snapshot()` копирует весь
+        // список, а уведомлений в длинном чате десятки тысяч — копировать его
+        // на каждое значило бы O(n²) и гарантированный ANR на телефоне.
+        if (staged.containsKey(sessionId)) return
         transcriptFlows[sessionId]?.value = transcript(sessionId).snapshot()
     }
 
@@ -730,8 +852,26 @@ class GooseConnection(private val app: Application) {
         // Goose отвечает method-not-found, если листалки нет; лучше сказать это
         // словами, чем показывать внутренний текст ошибки протокола.
         if (acp.capabilities.canList.not()) throw AcpLocalException(app.getString(R.string.err_no_sessions))
-        val page = acp.listSessions()
-        val merged = page.sessions.map { info ->
+        // `session/list` отдаёт по одной странице и курсор продолжения. За курсор
+        // раньше не ходили, и на длинном списке это выглядело как «телефон не
+        // показывает часть чатов»: вверху были свежие, а всё за страницей — нет.
+        // Ключ — идентификатор сессии: при пересечении страниц дубль не удвоил бы
+        // список.
+        val collected = LinkedHashMap<String, SessionInfo>()
+        var cursor: String? = null
+        var pages = 0
+        while (pages < SESSION_PAGES_MAX) {
+            pages++
+            // Клиента берём заново: между страницами есть точки suspending, и за
+            // это время транспорт мог переподключиться на другого клиента.
+            val page = requireClient().listSessions(cursor = cursor)
+            page.sessions.forEach { collected[it.sessionId] = it }
+            // Курсор тот же, что отправили, — сервер топчется на месте, и
+            // следующий круг был бы бесконечным.
+            val next = page.nextCursor?.takeIf { it.isNotBlank() && it != cursor } ?: break
+            cursor = next
+        }
+        val merged = collected.values.map { info ->
             val meta = metas[info.sessionId]
             info.copy(
                 title = info.title ?: meta?.title,
@@ -759,44 +899,95 @@ class GooseConnection(private val app: Application) {
     }.recoverCatching { throw explainDirError(it) }
 
     /**
-     * Загружаем историю сессии через session/load.
+     * Экрану чата нужна эта история — загрузить, если её ещё нет.
      *
-     * Имя чата достаём до загрузки: `session/load` его не возвращает, зато
-     * `session/list` содержит (см. [adoptTitle]). Если кэш пуст — а так бывает
-     * при прямом входе в чат после перезапуска, минуя экран сессий, — список
-     * тянется один раз здесь. Без этого в заголовке оставался бы идентификатор,
-     * который у goose выглядит как дата.
+     * Единственный вход в загрузку, и он не держит корутину активности:
+     * загрузка идёт в скоупе соединения. Разница видна ровно там, где был баг —
+     * на повороте экрана или уходе в фон посреди загрузки. `session/load` на
+     * длинном чате идёт секунды, и убитая вместе с активностью корутина
+     * оставляла человека перед лентой, остановившейся на середине, а
+     * переспросить её было уже некому. Теперь поворот ни на что не влияет:
+     * проигрыш доходит до конца, и лента подменится, даже если чат закрыли.
+     *
+     * Для уже загруженной сессии вызов ничего не делает — история в памяти.
      */
-    suspend fun openSession(sessionId: String): Result<Unit> = runCatching {
-        val acp = requireClient()
-        if (metas[sessionId]?.title.isNullOrBlank() &&
-            _sessions.value.firstOrNull { it.sessionId == sessionId }?.title.isNullOrBlank() &&
-            acp.capabilities.canList
-        ) {
-            runCatching { refreshSessions() }
+    fun ensureHistory(sessionId: String) {
+        if (sessionId in loaded || refreshing) return
+        if (client == null) return
+        scope.launch {
+            runCatching { loadHistory(sessionId) }
+                .onFailure { _errors.tryEmit(explainDrop(it.displayMessage())) }
         }
-        val cached = _sessions.value.firstOrNull { it.sessionId == sessionId }?.cwd?.takeIf { it.isNotBlank() }
-        // Каталог сессии живёт на сервере, и кэш на телефоне может устареть:
-        // директорию сменили из другого клиента или самим goose. Грузить историю
-        // с чужим каталогом — значит продолжить чат не там, где он начинался,
-        // поэтому когда своего значения нет, спрашиваем сервер. Старый сервер
-        // метода не знает — тогда остаёмся на пути по умолчанию.
-        val probed = if (cached != null) null else runCatching { acp.sessionWorkingDir(sessionId) }.getOrNull()
-        val cwd = cached ?: probed ?: prefs.workdir.ifBlank { DEFAULT_CWD }
-        // Клиента берём заново: между проверкой возможности листа и загрузкой
-        // есть точка suspending, и за это время транспорт мог переподключиться.
-        val snapshot = requireClient().loadSession(sessionId, cwd)
-        openSessionId = sessionId
-        droppedWhileOpen = false
-        adoptTitle(sessionId)
-        updateMeta(sessionId) {
-            it.copy(
-                modes = snapshot.modes ?: it.modes,
-                configOptions = snapshot.configOptions.ifEmpty { it.configOptions },
-                cwd = cwd,
-            )
+    }
+
+    /**
+     * Собственно загрузка истории: `session/load` и эталон её длины.
+     *
+     * Одна загрузка за раз. На длинном чате это десятки мегабайт, а запросов на
+     * загрузку теперь несколько: экран чата, reconnect после обрыва и слежение
+     * за чужим ходом. Два параллельных проигрыша одной сессии означали бы два
+     * черновика, и на экран встал бы тот, что закончился последним, — то есть
+     * как повезёт. Поэтому вторая загрузка просто не начинается.
+     */
+    private suspend fun loadHistory(sessionId: String) {
+        if (refreshing) return
+        refreshing = true
+        try {
+            val acp = requireClient()
+            // Имя чата достаём до загрузки: `session/load` его не возвращает, зато
+            // `session/list` содержит (см. [adoptTitle]). Если кэш пуст — а так
+            // бывает при прямом входе в чат после перезапуска, минуя экран
+            // сессий, — список тянется один раз здесь. Без этого в заголовке
+            // оставался бы идентификатор, который у goose выглядит как дата.
+            if (metas[sessionId]?.title.isNullOrBlank() &&
+                _sessions.value.firstOrNull { it.sessionId == sessionId }?.title.isNullOrBlank() &&
+                acp.capabilities.canList
+            ) {
+                runCatching { refreshSessions() }
+            }
+            val cached = _sessions.value.firstOrNull { it.sessionId == sessionId }?.cwd?.takeIf { it.isNotBlank() }
+            // Каталог сессии живёт на сервере, и кэш на телефоне может устареть:
+            // директорию сменили из другого клиента или самим goose. Грузить историю
+            // с чужим каталогом — значит продолжить чат не там, где он начинался,
+            // поэтому когда своего значения нет, спрашиваем сервер. Старый сервер
+            // метода не знает — тогда остаёмся на пути по умолчанию.
+            val probed = if (cached != null) null else runCatching { acp.sessionWorkingDir(sessionId) }.getOrNull()
+            val cwd = cached ?: probed ?: prefs.workdir.ifBlank { DEFAULT_CWD }
+            // Клиента берём заново: между проверкой возможности листа и загрузкой
+            // есть точка suspending, и за это время транспорт мог переподключиться.
+            val snapshot = requireClient().loadSession(sessionId, cwd)
+            openSessionId = sessionId
+            droppedWhileOpen = false
+            adoptTitle(sessionId)
+            updateMeta(sessionId) {
+                it.copy(
+                    modes = snapshot.modes ?: it.modes,
+                    configOptions = snapshot.configOptions.ifEmpty { it.configOptions },
+                    cwd = cwd,
+                )
+            }
+            prefs.lastSessionId = sessionId
+            rememberBaseline(sessionId)
+        } finally {
+            // Если проигрывание оборвалось на середине — таймаут, обрыв связи,
+            // смена транспорта — черновик никуда бы не делся и блокировал и
+            // publish(), и приём обновлений: чат замер бы до следующей загрузки.
+            staged.remove(sessionId)
+            refreshing = false
         }
-        prefs.lastSessionId = sessionId
+    }
+
+    /**
+     * Записать эталон: сколько записей в истории у этой сессии по мнению
+     * сервера прямо сейчас. С ним слежение отличает «приросло» от «как было».
+     *
+     * Сервер без `_goose/unstable/session/info` ответа не даёт — эталон
+     * снимается, и автоперезагрузка для такой сессии не работает (следить всё
+     * равно не за чем: узнать о чужих записях неоткуда).
+     */
+    private suspend fun rememberBaseline(sessionId: String) {
+        val count = runCatching { client?.sessionSignals(sessionId)?.messageCount }.getOrNull()
+        if (count == null) renderedCounts.remove(sessionId) else renderedCounts[sessionId] = count
     }
 
     /**
@@ -806,7 +997,7 @@ class GooseConnection(private val app: Application) {
      * ответ навсегда: транспорт поднялся, сессии обновились, но транскрипт
      * открытого чата никто не перезапрашивал. Agent тем временем дописывает ход
      * на сервере — `session/load` возвращает историю заново (рамки
-     * ReplayStarted/ReplayFinished чистят транскрипт перед заполнением), а
+     * ReplayStarted/ReplayFinished собирают её в черновик и подменяют ленту), а
      * дальнейшие обновления приходят уже в эту подписку, то есть ответ
      * дорисовывается на глазах.
      *
@@ -817,7 +1008,189 @@ class GooseConnection(private val app: Application) {
         val sessionId = openSessionId ?: return
         if (!droppedWhileOpen) return
         droppedWhileOpen = false
-        runCatching { openSession(sessionId) }
+        runCatching { loadHistory(sessionId) }
+    }
+
+    // --- слежение за чужим ходом -----------------------------------------
+
+    /**
+     * Экран чата показался — начинаем следить за сессией.
+     *
+     * Goose не рассылает ход сессии второму подключению: живой прогон показал,
+     * что клиент, открывший ту же сессию через `session/load`, не получил ни
+     * одного `session/update`, пока первый стримил ответ. Значит про задачу,
+     * запущенную на ПК, можно только спрашивать — и спрашиваем ровно пока чат у
+     * человека перед глазами. В фоне будить радио ради чужой работы незачем.
+     */
+    fun attach(sessionId: String) {
+        watchSessionId = sessionId
+        if (_watch.value?.sessionId != sessionId) {
+            _watch.value = WatchState(
+                sessionId = sessionId,
+                remoteRunning = false,
+                messages = renderedCounts[sessionId],
+                manualReload = false,
+            )
+        }
+        if (watchJob?.isActive == true) return
+        watchJob = scope.launch { watchLoop(sessionId) }
+    }
+
+    /** Экрана чата нет — опрос останавливаем, полоску убираем. */
+    fun detach() {
+        watchSessionId = null
+        watchJob?.cancel()
+        watchJob = null
+        _watch.value = null
+    }
+
+    /**
+     * Ритм слежения.
+     *
+     * Пока на сервере идёт чужой ход — каждые 4 с: это уже не «когда-нибудь
+     * позже», а прогресс, близкий к тому, что видит человек за ПК. В покое — раз
+     * в 25 с: заметить дописанный кем-то диалог этого хватает, а трафик почти
+     * нулевой (один запрос — примерно килобайт).
+     */
+    private suspend fun watchLoop(sessionId: String) {
+        var first = true
+        while (true) {
+            delay(
+                when {
+                    first -> WATCH_FIRST_MS
+                    _watch.value?.remoteRunning == true -> WATCH_ACTIVE_MS
+                    else -> WATCH_IDLE_MS
+                },
+            )
+            first = false
+            if (watchSessionId != sessionId) return
+            checkForNewer(sessionId, force = false)
+        }
+    }
+
+    /**
+     * Один шаг слежения: спросить сервер и решить, что показать над полем ввода.
+     *
+     * Историю перезагружаем не всегда, а только когда это безопасно:
+     *  - загрузка уже идёт — опрос и ручная кнопка не должны грузить вдвоём;
+     *  - ход запущен отсюда — `session/load` на середине собственного ответа
+     *    подменил бы ленту, и строчка, которая печатается сейчас, исчезла бы;
+     *  - история больше [AUTO_RELOAD_MAX_MESSAGES] строк — тянуть десятки
+     *    мегабайт по расписанию телефон не обязан, поэтому полоска становится
+     *    кнопкой «Обновить», и решение остаётся за человеком.
+     */
+    private suspend fun checkForNewer(sessionId: String, force: Boolean) {
+        if (refreshing || _link.value.ready.not()) return
+        val acp = client ?: return
+        // Свой ход — только сверяем эталон, ленту не трогаем.
+        if (force.not() && (sessionId in localRuns || sessionId in _busy.value)) return
+        val signals = try {
+            acp.sessionSignals(sessionId)
+        } catch (error: AcpRemoteException) {
+            if (error.code == RpcCodes.METHOD_NOT_FOUND) {
+                // Старый сервер: `_goose/unstable/session/info` в нём нет. Это не
+                // временная неполадка, и каждые несколько секунд тыкать в него
+                // смысла нет — замолкаем до следующего открытия чата.
+                watchJob?.cancel()
+                _watch.value = null
+            }
+            null
+        } ?: return
+        val running = signals.activeRunId != null && sessionId !in localRuns
+        val count = signals.messageCount
+        val seen = renderedCounts[sessionId]
+        val changed = count != null && seen != null && count != seen
+        val oversized = count != null && count > AUTO_RELOAD_MAX_MESSAGES
+        // Во время чужого хода записей прибывает каждую секунду, и «приросло»
+        // стало бы правдой на каждом шаге опроса: получился бы цикл из перезагрузок
+        // всего диалога каждые 4 с. Порог по времени держит загрузку в разумных
+        // рамках — индикатор при этом остаётся живым, он от этого же ответа.
+        val throttled = SystemClock.elapsedRealtime() - lastAutoReload < AUTO_RELOAD_MIN_MS
+        when {
+            force -> loadHistory(sessionId)
+            seen == null && count != null ->
+                // Эталона нет — сервер молчал в момент загрузки. Ловим его молча:
+                // иначе следующее сравнение посчитал бы приростом всё подряд.
+                renderedCounts[sessionId] = count
+            changed.not() -> Unit
+            oversized || throttled -> Unit
+            else -> {
+                lastAutoReload = SystemClock.elapsedRealtime()
+                loadHistory(sessionId)
+            }
+        }
+        val next = when {
+            running -> WatchState(sessionId, true, count, manualReload = oversized)
+            changed && oversized -> WatchState(sessionId, false, count, manualReload = true)
+            else -> null
+        }
+        if (_watch.value != next) _watch.value = next
+    }
+
+    /**
+     * Кнопка «Обновить» на полоске. Ручную загрузку размером не ограничиваем:
+     * человек сам решил, что ждать неприемлемо, и он же заплатит за это трафиком.
+     */
+    fun reloadNow() {
+        val sessionId = watchSessionId ?: _watch.value?.sessionId ?: return
+        scope.launch {
+            runCatching { loadHistory(sessionId) }
+                .onFailure { _errors.tryEmit(explainDrop(it.displayMessage())) }
+            if (watchSessionId == sessionId) _watch.value = null
+        }
+    }
+
+    /**
+     * Остановить задачу, запущенную в другом клиенте.
+     *
+     * `session/cancel` — уведомление, и чужой ход оно тоже снимает: в живом
+     * прогоне второй клиент отменил задачу первого, и тот получил
+     * `stopReason: cancelled`. Решать тут человеку: молча отменять чужую
+     * работу клиент не имеет права, поэтому это кнопка, а не автомат.
+     */
+    fun stopRemoteRun() {
+        val sessionId = watchSessionId ?: return
+        val acp = client ?: return
+        notice(sessionId, app.getString(R.string.watch_stop_notice))
+        scope.launch { runCatching { acp.cancel(sessionId) } }
+    }
+
+    /**
+     * Собственный ход закончился: разжимаем замок и сверяем эталон длины
+     * истории.
+     *
+     * Без сверки следующий шаг слежения увидел бы, что записей на сервере стало
+     * больше, и потянул бы весь диалог заново — ровно в тот момент, когда
+     * пользователь только что получил ответ.
+     */
+    private fun endLocalRun(sessionId: String) {
+        localRuns.remove(sessionId)
+        if (renderedCounts.containsKey(sessionId).not()) return
+        scope.launch { syncBaseline(sessionId) }
+    }
+
+    /**
+     * Эталон после своего хода: спрашиваем до трёх раз и останавливаемся, когда
+     * два ответа подряд совпали.
+     *
+     * Повтор нужен потому, что сервер может дописать последние строки истории
+     * на полсекунды позже, чем закрыть ход, а заниченный эталон стоит лишней
+     * перезагрузки всего чата.
+     *
+     * Значение берётся ровно то, что ответил сервер, — не максимум из виденного.
+     * Правка своего сообщения укорачивает историю на сервере (мы откатываем её
+     * через `conversation/truncate`), и максимум застыл бы выше реальности:
+     * слежение вечно считало бы это расхождением и тянуло бы диалог заново.
+     */
+    private suspend fun syncBaseline(sessionId: String) {
+        var previous: Long? = null
+        repeat(3) { attempt ->
+            if (attempt > 0) delay(BASELINE_RETRY_MS)
+            val count = runCatching { client?.sessionSignals(sessionId)?.messageCount }.getOrNull() ?: return
+            if (previous == count) return
+            previous = count
+            renderedCounts[sessionId] = count
+        }
     }
 
     suspend fun deleteSession(sessionId: String): Result<Unit> = runCatching {
@@ -827,6 +1200,11 @@ class GooseConnection(private val app: Application) {
         metas.remove(sessionId)
         metaFlows.remove(sessionId)
         if (openSessionId == sessionId) openSessionId = null
+        staged.remove(sessionId)
+        loaded.remove(sessionId)
+        renderedCounts.remove(sessionId)
+        localRuns.remove(sessionId)
+        if (watchSessionId == sessionId) detach()
         _sessions.value = _sessions.value.filterNot { it.sessionId == sessionId }
     }
 
@@ -864,10 +1242,17 @@ class GooseConnection(private val app: Application) {
             return
         }
         val blocks = AcpClient.blocksOf(composePromptText(trimmed, files), images)
+        // Ход отсюда: слежение за этой сессией должно молчать, пока ответ
+        // печатается, иначе плановая перезагрузка истории затёрла бы строку,
+        // которую пользователь читает в этот момент (см. [checkForNewer]).
+        localRuns.add(sessionId)
         scope.launch {
             val outcome = runCatching { acp.prompt(sessionId, blocks) }
             if (transcript(sessionId).finishStreaming()) publish(sessionId)
-            outcome.onFailure { error -> failTurn(sessionId, explainDrop(error.displayMessage())) }
+            outcome.onFailure { error ->
+                localRuns.remove(sessionId)
+                failTurn(sessionId, explainDrop(error.displayMessage()))
+            }
             // Название нового чата goose придумывает во время первого хода, но
             // делится им не всегда уведомлением — добираем из session/list, пока
             // пользователь ещё смотрит на этот экран (см. [fetchTitle]).
@@ -1087,6 +1472,12 @@ class GooseConnection(private val app: Application) {
      * Подменяем те коды, на которые у пользователя есть реакция.
      */
     private fun explainDrop(reason: String): String = when {
+        // Случай не про связь, но приходит тем же путём: сервер отклоняет
+        // session/prompt, если в сессии уже идёт ход из другого клиента
+        // («session already has active run `run_…`; use …/session/steer»).
+        // Голый текст протокола человеку ни о чём не говорит, а реакция у него
+        // одна: дождаться конца задачи или снять её кнопкой на полоске.
+        reason.contains("active run", ignoreCase = true) -> app.getString(R.string.err_remote_run)
         reason.contains("401") -> app.getString(R.string.err_auth)
         reason.contains("403") -> app.getString(R.string.err_origin)
         reason.isBlank() -> app.getString(R.string.err_connection_lost)
@@ -1102,6 +1493,15 @@ class GooseConnection(private val app: Application) {
     companion object {
         /** Каталог по умолчанию, если пользователь его не задал. */
         const val DEFAULT_CWD = "/"
+
+        /**
+         * Сколько страниц `session/list` обойти за один вызов листалки.
+         *
+         * Goose отдаёт страницу десятками, и на практике хватает первой-второй;
+         * потолок стоит не для экономии, а чтобы криво работающая листалка не
+         * гоняла экран по кругу. 20 страниц — это сотни чатов.
+         */
+        private const val SESSION_PAGES_MAX = 20
 
         /**
          * Пауза перед остановкой стража. На переднем плане она почти не нужна,
@@ -1127,6 +1527,46 @@ class GooseConnection(private val app: Application) {
 
         /** Через сколько попробовать поднять стража после того, как его сняли не мы. */
         private const val RETRY_KEEPER_MS = 3_000L
+
+        /**
+         * Ритм слежения за чужим ходом: первый ответ нужен скоро (человек только
+         * что открыл чат и ждёт), дальше — часто во время чужой задачи и редко в
+         * покое.
+         *
+         * 4 с взяты не из изящества: столько в среднем держится одна
+         * строка рассуждений, и более частый опрос лишь удвоил бы трафик, не
+         * показав ничего нового. 25 с в покое — компромисс между «заметил» и
+         * «не сажает батарею».
+         */
+        private const val WATCH_FIRST_MS = 4_000L
+        private const val WATCH_ACTIVE_MS = 4_000L
+        private const val WATCH_IDLE_MS = 25_000L
+
+        /**
+         * Сколько строк истории перезагружаем автоматически.
+         *
+         * Порог взят по реальным базам: медианный чат — около сотни записей,
+         * девять из десяти — до двух с половиной тысяч, а дальше идут редкие
+         * гиганты на десятки тысяч строк и десятки мегабайт. Таким порогом
+         * автообновление получает почти любой обычный чат, а гигант остаётся с
+         * кнопкой «Обновить».
+         */
+        private const val AUTO_RELOAD_MAX_MESSAGES = 3_000L
+
+        /**
+         * Минимум между двумя автоматическими перезагрузками истории.
+         *
+         * Пока на сервере идёт чужой ход, записи прибывают непрерывно, и правило
+         * «число записей изменилось» было бы правдой на каждом шаге опроса:
+         * диалог грузился бы заново каждые 4 с, сколько бы задача ни длилась.
+         * Индикатор «идёт задача» остаётся живым на том же ритме — он читается
+         * из того же ответа, — а полный `session/load` случается не чаще раза в
+         * 10 с. Ручная кнопка под этот порог не подпадает.
+         */
+        private const val AUTO_RELOAD_MIN_MS = 10_000L
+
+        /** Пауза между переспрашиванием эталона длины истории после своего хода. */
+        private const val BASELINE_RETRY_MS = 1_200L
 
         /**
          * Порядок списка сессий: свежие наверху. По строке сортировать нельзя —

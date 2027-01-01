@@ -127,6 +127,73 @@
       отнимала у текста и высоту, и ширину одновременно; лента из-за этого была
       ниже ровно на размер кнопки.
     -->
+    <!--
+      Полоска «ход идёт не отсюда». goose не рассылает ход сессии второму
+      подключению, поэтому про задачу, запущенную на ПК, телефон узнаёт только
+      опросом сервера (GooseConnection.attach). Полоска показывает три вещи:
+      на сервере идёт чужая задача (и лента сама подновляется), история
+      изменилась, но чат слишком велик, чтобы тянуть его молча — тогда тут
+      кнопка «Обновить», и чужую задачу можно снять кнопкой «Остановить».
+      Отдельной строкой над composer'ом, а не overlay: её нельзя перекрывать,
+      иначе «Обновить» оказалось бы под пальцем, а не под глазами.
+    -->
+    <LinearLayout
+        android:id="@+id/syncBanner"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginStart="10dp"
+        android:layout_marginEnd="10dp"
+        android:layout_marginBottom="6dp"
+        android:background="@drawable/bg_sync"
+        android:baselineAligned="false"
+        android:gravity="center_vertical"
+        android:orientation="horizontal"
+        android:paddingStart="12dp"
+        android:paddingTop="2dp"
+        android:paddingEnd="2dp"
+        android:paddingBottom="2dp"
+        android:visibility="gone"
+        tools:visibility="visible">
+
+        <com.google.android.material.progressindicator.CircularProgressIndicator
+            android:id="@+id/syncSpinner"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginEnd="10dp"
+            android:indeterminate="true"
+            app:indicatorColor="@color/status_wait"
+            app:indicatorSize="18dp"
+            app:trackThickness="2dp" />
+
+        <TextView
+            android:id="@+id/syncText"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="1"
+            android:textAppearance="@style/TextAppearance.Goose.Small"
+            android:textColor="@color/text_primary"
+            tools:text="Идёт задача с другого клиента · записей в истории: 128" />
+
+        <com.google.android.material.button.MaterialButton
+            android:id="@+id/syncReload"
+            style="@style/Widget.Goose.Button.Text"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:text="@string/watch_reload"
+            android:visibility="gone"
+            tools:visibility="visible" />
+
+        <com.google.android.material.button.MaterialButton
+            android:id="@+id/syncStop"
+            style="@style/Widget.Goose.Button.Text"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:text="@string/watch_stop"
+            android:textColor="@color/danger"
+            android:visibility="gone"
+            tools:visibility="visible" />
+    </LinearLayout>
+
     <LinearLayout
         android:id="@+id/composer"
         android:layout_width="match_parent"

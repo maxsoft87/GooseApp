@@ -52,8 +52,33 @@ class FakeAgent(
     /** Если задано — ближайший prompt отвечает ошибкой, ничего не транслируя. */
     @Volatile var promptFailure: Pair<Int, String>? = null
 
+    /**
+     * Если задано — ближайший `session/load` отвечает ошибкой и ничего не
+     * реплеит. Так проверяют, что оборванный проигрыш не подменяет историю.
+     */
+    @Volatile var loadFailure: Pair<Int, String>? = null
+
     /** Методы, на которые фейк молчит — для проверки клиентского таймаута. */
     val silentMethods = java.util.concurrent.CopyOnWriteArraySet<String>()
+
+    /**
+     * Что фейк отвечает на `_goose/unstable/session/info`: сколько записей в
+     * истории и чей ход сейчас идёт на сервере.
+     */
+    @Volatile var messageCount: Long? = 0L
+
+    @Volatile var activeRunId: String? = null
+
+    /** Сервер без session/info: фейк отвечает method not found. */
+    @Volatile var infoUnsupported = false
+
+    /**
+     * Раздача списка чатов по курсору. `listNextCursor` добавляет хвост
+     * второй страницы, сам хвост — в [listTail].
+     */
+    @Volatile var listNextCursor: String? = null
+
+    @Volatile var listTail: List<JsonObject> = emptyList()
 
     val receivedMethods: List<String> get() = raw.mapNotNull { methodOf(it) }
 
@@ -89,10 +114,17 @@ class FakeAgent(
                 sendCommands()
             }
             "session/load" -> {
-                replayHistory()
-                reply(id, sessionResult())
+                val failure = loadFailure
+                if (failure != null) {
+                    loadFailure = null
+                    fail(id, failure.first, failure.second)
+                } else {
+                    replayHistory()
+                    reply(id, sessionResult())
+                }
             }
-            "session/list" -> reply(id, listResult())
+            "session/list" -> reply(id, listResult(obj.obj("params")?.str("cursor")))
+            "_goose/unstable/session/info" -> infoResult(id)
             "session/prompt" -> {
                 promptId = id
                 val failure = promptFailure
@@ -280,16 +312,53 @@ class FakeAgent(
         })
     }
 
-    private fun listResult(): JsonObject = buildJsonObject {
+    private fun listResult(cursor: String? = null): JsonObject = buildJsonObject {
+        // Goose режет список по курсору: первая страница идёт без него,
+        // хвост — только когда клиент прислал курсор обратно.
+        val rows = if (cursor == null) {
+            buildList {
+                add(buildJsonObject {
+                    put("sessionId", sessionId)
+                    put("cwd", "/srv/project")
+                    put("title", "Тестовая сессия")
+                    put("updatedAt", "2026-12-21T10:00:00Z")
+                })
+            }
+        } else {
+            listTail
+        }
+        put("sessions", buildJsonArray { rows.forEach { add(it) } })
+        if (cursor == null) {
+            listNextCursor?.let { put("nextCursor", it) }
+        }
+    }
 
-        put("sessions", buildJsonArray {
-            add(buildJsonObject {
-                put("sessionId", sessionId)
-                put("cwd", "/srv/project")
-                put("title", "Тестовая сессия")
-                put("updatedAt", "2026-12-21T10:00:00Z")
-            })
-        })
+    /**
+     * Ответ `_goose/unstable/session/info` в форме goose 1.65: сама запись
+     * сессии в `session`, счётчик реплик и чужой активный прогон — в `_meta`.
+     */
+    private fun infoResult(id: JsonElement?) {
+        if (infoUnsupported) {
+            fail(id, RpcCodes.METHOD_NOT_FOUND, "fake: no session info")
+            return
+        }
+        reply(
+            id,
+            buildJsonObject {
+                putJsonObject("session") {
+                    put("sessionId", sessionId)
+                    put("cwd", "/srv/project")
+                    put("title", "Тестовая сессия")
+                    put("updatedAt", "2026-12-21T10:00:00Z")
+                    putJsonObject("_meta") {
+                        messageCount?.let { put("messageCount", it) }
+                        putJsonObject("goose") {
+                            activeRunId?.let { put("activeRunId", it) }
+                        }
+                    }
+                }
+            },
+        )
     }
 
     /* ------------------------------------------------------------------ *

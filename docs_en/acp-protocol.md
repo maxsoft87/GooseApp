@@ -95,14 +95,14 @@ table.
 | `authenticate` | `authenticate(methodId, env)` | 30 s | `env` — a couple of key/value pairs, usually empty |
 | `session/new` | `newSession(cwd)` | | returns `sessionId` + a snapshot |
 | `session/load` | `loadSession(id, cwd)` | | replays the history, and does so **before** answering — see below |
-| `session/list` | `listSessions(cwd?, cursor?)` | | paginated, see below |
+| `session/list` | `listSessions(cwd?, cursor?)` | | paginated via `nextCursor`, see below |
 | `session/delete` | `deleteSession(id)` | | |
 | `session/close` | `closeSession(id)` | notification | there is no response |
-| `session/cancel` | `cancel(id)` | notification | cancels the current turn |
+| `session/cancel` | `cancel(id)` | notification | cancels the current turn; **it also cancels somebody else's turn** — see "Another client's turn" |
 | `session/prompt` | `prompt(id, blocks)` | **no timeout** | long turn |
 | `session/set_mode` | `setMode(id, modeId)` | | |
 | `session/set_config_option` | `setConfigOption` / `setConfigBool` | | scalar in `value`, see "Session settings" |
-| `_goose/unstable/session/info` | `sessionWorkingDir(id)` | 30 s | the session's `cwd` as the server sees it, see below |
+| `_goose/unstable/session/info` | `sessionSignals(id)` / `sessionWorkingDir(id)` | 30 s | the session's `cwd` plus turn signals (`_meta.messageCount`, `_meta.goose.activeRunId`), see below |
 | `_goose/unstable/session/working-dir/update` | `updateWorkingDir(id, dir)` | 30 s | changes the working directory of a live session |
 | `_goose/unstable/session/export` | `userMessageMarks(id)` | 30 s | the session JSON as a string, see "Exporting and rewinding history" |
 | `_goose/unstable/session/conversation/truncate` | `truncateConversation(id, from)` | 30 s | removes entries with `created >= from` |
@@ -172,6 +172,15 @@ goose has `only_sessions_with_messages=true` and `SESSION_LIST_PAGE_SIZE=50`.
 The practical consequence we tripped over: **a freshly created empty session is
 absent from the list**. It appears only after the first message.
 
+The same `SESSION_LIST_PAGE_SIZE` has a second consequence — pages. Once there
+are more than 50 rows, the response carries `nextCursor`; without it the client
+holds exactly the first fifty, and a "missing" chat looks like lost history. The
+`listSessions` wrapper returns `SessionListPage(sessions, nextCursor)`, the cursor
+is only sent when it is non-empty, and `GooseConnection.refreshSessions()` walks
+the cursors up to `SESSION_PAGES_MAX = 20` pages and stops when the server returns
+the cursor we just sent (treading on the spot). The reasoning:
+[decisions.md §37](decisions.md).
+
 The session list is therefore not the source of truth for "what is open right
 now": the client keeps a fresh session on its own side and brings it into the
 list itself (`touchSession`) instead of waiting for the server to show it.
@@ -192,6 +201,11 @@ of a **live** session — without recreating it and without a second
 |---|---|---|
 | `_goose/unstable/session/working-dir/update` | `{"sessionId": …, "workingDir": "…"}` | `{}` |
 | `_goose/unstable/session/info` | `{"sessionId": …}` | `{"session": {sessionId, cwd, title, updatedAt, _meta}}` |
+
+Inside `_meta` of the session record, among other things, live two fields that
+the watch on a foreign turn is built on: `messageCount` (how many records the
+history holds) and `goose.activeRunId` (the id of the run in progress; an empty
+string means there is no run).
 
 What the run showed, and what follows from it for the client:
 
@@ -215,6 +229,18 @@ What the run showed, and what follows from it for the client:
   the server. The client takes the path from `session/list` (it already arrives
   when you enter the chat) and only reaches for `session/info` when it is
   missing.
+- **`session/info` also carries the turn signals.** `messageCount` moves as the
+  history grows (during a turn with tools we measured 1 → 3 → 5 → 7 → 9),
+  `goose.activeRunId` is non-empty while the run is alive. This is the only
+  cheaply readable window into somebody else's turn: reloading the whole history
+  per poll would cost tens of megabytes. `sessionSignals(id)` in `AcpClient.kt`
+  reads exactly these fields and invents nothing: an empty string in
+  `activeRunId` is not a run.
+- **A second `prompt` into a session with an active run does not go through.**
+  The answer comes in 0.0 s: `-32602 Invalid params`, and in `data` —
+  `session already has active run \`run_…\`; use _goose/unstable/session/steer`.
+  The client relies on this: the composer is closed before sending, and the error
+  text is translated in `explainDrop` in case of a race.
 
 Neither the stable part nor unstable has a filesystem listing:
 `_goose/unstable/tools/list` returns the agent's tools (46 KB of JSON on
@@ -406,6 +432,24 @@ An unknown `kind` is **not an error**. The protocol is being extended; the
 client has to survive a new field and quietly swallow it (the `Skipped` type
 exists precisely for this, and it is covered by a test).
 
+### Another client's turn: there is no fan-out
+
+Measured live on goose 1.65.0: if two clients hold the same `goose serve` and the
+second one opens the same session (`session/load` succeeded), the server does
+**not** send the second client any `session/update` produced by a foreign
+`session/prompt`. Events go to whoever called prompt, and that is it. There is no
+"subscribe" method: `session/live` answers `-32601 METHOD_NOT_FOUND`, and the
+stable part of the protocol says nothing about watching blindly.
+
+Two consequences follow. First, the truth has to be fetched from
+`_goose/unstable/session/info` (the signals above) — it is the only working
+cross-client primitive, and it makes this polling, not a subscription. Second,
+`session/cancel` is a notification with no attachment to the author, so it cancels
+a foreign turn too (in the run, the second client dropped the first client's job
+and that one got `stopReason: cancelled`). The client uses this only behind an
+explicit "Stop" button: silently cancelling somebody else's work is not
+acceptable. The reasoning: [decisions.md §39](decisions.md).
+
 ### `session/request_permission` (a request, it waits for an answer)
 
 The agent stops and waits. A `PermissionRequest` arrives with `requestId` (the
@@ -425,7 +469,9 @@ The UI subscribes to one `SharedFlow` (`AcpClient.events`), not to several:
 `PermissionNeeded` · `ReplayStarted` / `ReplayFinished` · `Verbose`.
 
 `Replay*` bracket the history replay during `session/load`, so that the chat does
-not flicker halfway.
+not flicker halfway. `ReplayFinished` carries `aborted`: it is `true` on an error
+or a drop, and the feed is not swapped in that case — a half-played replay must not
+pretend to be a history (§37).
 
 `Disconnected` during an active turn does not duplicate the error: `TurnFailed`
 has already shown the reason, and a second toast on top of it would be noise.
@@ -436,3 +482,9 @@ has already shown the reason, and a second toast on top of it would be noise.
 opens a pseudo-terminal on the client). Both are announced as capabilities at
 `initialize`, we do not claim them — which means the server never calls them.
 Details and the price: [roadmap.md](roadmap.md).
+
+From unstable, `_goose/unstable/session/steer` (mix text into a running turn) is
+not implemented: its parameter shape is not documented, it requires an
+`expectedRunId` and it does not cancel the old question. The job "fix the question
+and run it again" is solved by editing with a rewind of the history (§36), not by
+mixing text in.

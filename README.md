@@ -17,7 +17,7 @@ The server comes from the goose project of the
 repository holds the phone side only: it does not build, bundle or fork the
 server, and the app is useless without one running somewhere else.
 
-Verified against a live **goose 1.64.0–1.65.0** (agentInfo `goose v1.65.0`): the 1.9.0 protocol work was measured against 1.65.0.
+Verified against a live **goose 1.64.0–1.65.0** (agentInfo `goose v1.65.0`): the 1.10.0 protocol work was measured against 1.65.0.
 
 ```
 Phone (EMUI 15 / Android 12)               Server
@@ -68,7 +68,7 @@ Overridable variables: `GRADLE`, `GRADLE_VERSION`, `GRADLE_HOME`, `SDK_DIR`, `BU
 
 ### Versioning
 
-`versionName` is `VERSION` (`1.9.0` by default), bumped by hand for a release
+`versionName` is `VERSION` (`1.10.0` by default), bumped by hand for a release
 worth noticing. `versionCode` is `BUILD_BASE` (100) plus the number of
 commits in HEAD: it must grow on every install, otherwise Android refuses to update
 the app in place. Both, plus
