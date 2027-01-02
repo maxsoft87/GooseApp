@@ -21,7 +21,7 @@ OUTDIR   := $(ROOT)/out
 # git из конфигурационного периода Gradle нельзя (конфиг кэшируется, и номер
 # сборки залип бы в daemon), поэтому они приезжают в :app свойствами -P.
 # Нет дерева git (архив, копия без истории) — fallback, а не падающая сборка.
-VERSION  ?= 1.10.0
+VERSION  ?= 1.11.0
 BUILD_BASE ?= 100
 BUILD    ?= $(shell expr $(BUILD_BASE) + "$$(git -C $(ROOT) rev-list --count HEAD 2>/dev/null || echo 0)")
 SHA      ?= $(shell git -C $(ROOT) rev-parse --short HEAD 2>/dev/null || echo unknown)

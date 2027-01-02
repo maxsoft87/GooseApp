@@ -1690,11 +1690,16 @@ number, not just "truncated". A tool body is not the agent's answer: people read
 rarely and can always open it on the same PC. The answer text is deliberately **not**
 cut — that one is read in full.
 
-**Reasoning has its own cap.** `THOUGHT_TEXT_LIMIT = 30 000` per card. The card is
-collapsed by default (§30), a person reads it selectively, and meanwhile a long
-turn makes the goose accumulate thoughts chunk by chunk. Once a card hits the cap,
-further chunks are not appended to it — otherwise the marker would creep down the
-text with every chunk.
+**Reasoning got a cap here — and lost it again in 1.11.0.** This is where
+`THOUGHT_TEXT_LIMIT = 30 000` used to live: the card is collapsed by default (§30),
+a person reads it selectively, and a long turn makes the goose accumulate thoughts
+chunk by chunk. The cap turned out to cost more than it saved. A reasoning card is
+the sum of `thinking` for one question, and on our own database its median is
+11,244 characters, p90 is 63,977 and the maximum is 127,687 — **32.95% of cards**
+(608 out of 1,845) crossed the 30,000 line. So the cut was hitting every third
+turn, not a rare giant. Removed in §40; reasoning now matches the agent's answer,
+which was never cut. Tool bodies keep `TOOL_TEXT_LIMIT`: different text, different
+price.
 
 **`android:largeHeap="true"`.** A one-off decision, not a safety net: replaying a
 93.6 MB chat means megabytes of UTF-16 at the same time. The default heap is not
@@ -1704,10 +1709,10 @@ the user from "the app lost half of the conversation".
 **Check.** `ProtocolDecodeTest` — "huge tool output is cut while decoding"
 (200 000 characters → ≤ 8 000 plus a marker naming the original size) and
 "clampToolText spares short values and names the real size" (the boundary is
-inclusive: exactly at the limit we do not cut). `TranscriptTest` — "мысль
-перестаёт расти на пределе" (a thought stops growing at the cap) and "кусок мысли
-находит свою карточку в глубине ленты" (a thought fragment finds its card deep in
-the feed).
+inclusive: exactly at the limit we do not cut). `TranscriptTest` — "ход рассуждений
+не обрезается" ("reasoning is not truncated"; it replaced the old test about the
+cap in 1.11.0) and "кусок мысли находит свою карточку в глубине ленты" (a thought
+fragment finds its card deep in the feed).
 
 ## 39. Progress from another client: why polling and not a subscription
 
@@ -1789,3 +1794,101 @@ run), "a server without session info says so and the client survives"
 (`-32601` propagates, `sessionWorkingDir` does not throw, the connection stays
 alive). The whole `syncBanner` strip is only visible on a real phone: it is about
 two devices at once.
+
+## 40. Reasoning: do not cut it, and do not collapse what a person expanded
+
+Two complaints about the same place in the feed — the "Reasoning" card:
+
+> "The reasoning must not be truncated" and "if I expanded it with the button, it
+> must not collapse on its own".
+
+### The truncation went away because it cut every third turn
+
+`THOUGHT_TEXT_LIMIT = 30 000` arrived in 1.10.0 (§38) as a defense against
+megabyte-sized cards. Measuring our own database
+(`~/.local/share/goose/sessions/sessions.db`, 34,968 records carrying `thinking`,
+1,845 turns) showed the defense missing its target: a reasoning card is the sum of
+the `thinking` blocks of one question, and it looks like this
+
+| metric | characters |
+|---|---|
+| median | 11,244 |
+| p90 | 63,977 |
+| p99 | 100,789 |
+| maximum | 127,687 |
+
+**32.95% of the cards** (608 out of 1,845) crossed the 30,000 line. The cut was not
+hitting rare giants, it was hitting every third turn — exactly the text a person
+opens to understand why the agent did what it did. A truncated reasoning is useless
+precisely where it is needed: the beginning of a thought explains the intention, and
+the outcome sits at the end.
+
+Removing it turned out to cost almost nothing. The worst observed card is 127,687
+characters, i.e. 255 KB in UTF-16 — nothing on a phone with `largeHeap`. The second
+risk is the concatenation: the card grows as `old.text + sep + text`, which without
+a cap means O(n²) copies. Running that same shape on the JVM (2,504 appends of 51
+characters up to 127,704 characters) takes **48 ms** in total, spread over a turn
+that lasts tens of seconds. For comparison: the agent's answer text was never cut
+and is concatenated in exactly the same way.
+
+What keeps a limit is `TOOL_TEXT_LIMIT = 8 000` on a tool body. That is different
+text — the output of a command or a file, read rarely and always openable on the same
+PC, with a live-database record of 3,419,552 characters in one message (§38).
+
+**Check.** `TranscriptTest` — "reasoning is not truncated": 40 chunks of 1,999
+characters give exactly 79,960 and not one "truncated" marker. The test about the
+limit was deleted along with the limit rather than flipped into its opposite:
+otherwise it would have been preserving a fast decision, not the current one.
+
+### The expanded state was lost on any history reload
+
+The bug here was not that the feed got collapsed, but where the state was kept.
+
+`expanded` lives in `ChatItem`, and in a live turn there is one card per turn: a new
+thought chunk rewrites that same card (`old.copy(...)`), so the expanded state
+survives both further chunks and the end of the turn on its own — that was already
+covered by tests ("a new chunk does not collapse a card that was expanded", "the end
+of the turn kills the cursor but leaves the expanded state alone").
+
+`session/load`, however, builds the feed as a **new** `Transcript` and swaps it in
+with one move (§38), and every `ChatItem` of that draft is born with
+`expanded = false`. A history reload is triggered by:
+
+- the auto-reload behind the watch strip (1.10.0, §39) — during somebody else's turn
+  it arrives every 10 s and more;
+- the "Refresh" button on the same strip;
+- reconnecting after a drop (`reloadAfterDrop`).
+
+Hence the feeling of "I collapsed it myself and it got collapsed the other way
+round": the person expands the reasoning on the phone while the job runs from the
+PC, and the first auto-reload folds the card.
+
+**What we did: the person's intent is stored apart from the feed.** `Transcript` got
+an `expandedKeys` field — the set of keys of expanded cards — which
+`GooseConnection` provides and keeps as one set per session. The replay draft is
+handed **that same** set, so once the feed is swapped the expanded state is applied
+to the new `ChatItem` by itself. `toggleExpanded` writes and removes the key, so
+collapsing survives a reload too: a reload has no right to expand anything, just as
+it has no right to collapse anything.
+
+**Why the key is the card's number within its kind and not its id.** The local `id`
+(`m1`, `m2`, …) comes from a counter of that particular `Transcript` and is renumbered
+on every replay; on a live feed a local user message also sits in front, which the
+history does not have yet. The order of cards of one kind inside a history, though,
+stays the same, so a key is `thought:2`, `tool:1`. A tool card is cured by the same
+mechanism: it broke in exactly the same way, and "Show details" disappeared after a
+reload the same way too.
+
+**Keys have to be cleaned up.** Rewinding the history (`conversation/truncate` when
+a message is edited, §36) removes the tail of the feed while the counters do not roll
+back. If the keys of the cut cards stayed, a new turn landing on those same numbers
+would come back expanded on somebody else's memory — so `cutFromUserMessage` takes
+away the keys of everything it cut, and `deleteSession` drops the session's set
+entirely.
+
+**Check.** `TranscriptTest` — five tests: "an expanded reasoning survives a history
+reload", "a manually collapsed card is not expanded by a reload", "out of several
+blocks exactly the right one stays expanded" (this one catches mixed-up keys —
+otherwise all of them or the wrong one would open), "an expanded tool card remembers
+itself too", "rewinding takes away the memory of expanded cards below the rewind
+point".

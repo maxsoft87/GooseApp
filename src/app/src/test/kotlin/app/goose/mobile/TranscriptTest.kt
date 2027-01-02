@@ -182,6 +182,113 @@ class TranscriptTest {
     }
 
     @Test
+    fun `развернутый ход рассуждений переживает перезагрузку истории`() {
+        // Живой ход карточку держит, а `session/load` собирал ленту заново — и
+        // развернутое пропадало. Перезагрузку вызывают автообновление из
+        // полоски наблюдения, кнопка «Обновить» и reconnect после обрыва.
+        val keys = mutableSetOf<String>()
+        val live = Transcript().apply { expandedKeys = keys }
+        live.addUserText("вопрос")
+        live.apply(thought("Проверю логи."))
+        live.apply(tool("t1"))
+        live.apply(thought("Теперь почитаю конфиг."))
+
+        val card = live.snapshot().single { it.kind == ItemKind.THOUGHT }
+        assertTrue(live.toggleExpanded(card.id), "человек развернул карточку")
+        assertEquals(1, keys.size, "намерение записано ровно одним ключом")
+
+        // Та же история, проигранная заново: другой транскрипт, тот же набор.
+        val reloaded = Transcript().apply { replaying = true; expandedKeys = keys }
+        reloaded.apply(user("вопрос"))
+        reloaded.apply(thought("Проверю логи."))
+        reloaded.apply(tool("t1"))
+        reloaded.apply(thought("Теперь почитаю конфиг."))
+
+        val after = reloaded.snapshot().single { it.kind == ItemKind.THOUGHT }
+        assertEquals("Проверю логи.\n\nТеперь почитаю конфиг.", after.text)
+        assertTrue(after.expanded, "развернутое состояние доехало до новой ленты")
+    }
+
+    @Test
+    fun `свёрнутую вручную карточку перезагрузка не раскрывает`() {
+        val keys = mutableSetOf<String>()
+        val live = Transcript().apply { expandedKeys = keys }
+        live.addUserText("вопрос")
+        live.apply(thought("думаю"))
+        val card = live.snapshot().single { it.kind == ItemKind.THOUGHT }
+
+        assertTrue(live.toggleExpanded(card.id))
+        assertTrue(live.toggleExpanded(card.id), "повторный тап сворачивает")
+        assertTrue(keys.isEmpty(), "свернули — ключ ушёл, права раскрывать у загрузки нет")
+
+        val reloaded = Transcript().apply { replaying = true; expandedKeys = keys }
+        reloaded.apply(user("вопрос"))
+        reloaded.apply(thought("думаю"))
+        assertFalse(reloaded.snapshot().single { it.kind == ItemKind.THOUGHT }.expanded)
+    }
+
+    @Test
+    fun `из нескольких блоков развернутым остаётся именно свой`() {
+        // Проверка на сам механизм ключа: номер карточки своего рода, а не id.
+        // Если бы ключи путались, перезагрузка раскрыла бы все блоки или чужой.
+        val keys = mutableSetOf<String>()
+        val live = Transcript().apply { expandedKeys = keys }
+        live.addUserText("первый")
+        live.apply(thought("думаю о первом"))
+        live.addUserText("второй")
+        live.apply(thought("думаю о втором"))
+
+        val blocks = live.snapshot().filter { it.kind == ItemKind.THOUGHT }
+        assertEquals(2, blocks.size)
+        assertTrue(live.toggleExpanded(blocks[1].id), "развернули второй блок")
+
+        val reloaded = Transcript().apply { replaying = true; expandedKeys = keys }
+        reloaded.apply(user("первый"))
+        reloaded.apply(thought("думаю о первом"))
+        reloaded.apply(user("второй"))
+        reloaded.apply(thought("думаю о втором"))
+
+        val after = reloaded.snapshot().filter { it.kind == ItemKind.THOUGHT }
+        assertEquals(listOf(false, true), after.map { it.expanded }, "помнится только второй блок")
+    }
+
+    @Test
+    fun `развернутая карточка инструмента тоже помнит себя`() {
+        // Ломалось вместе с рассуждениями и по той же причине, поэтому лечится
+        // тем же механизмом: «Показать детали» обязано пережить перезагрузку.
+        val keys = mutableSetOf<String>()
+        val live = Transcript().apply { expandedKeys = keys }
+        live.addUserText("вопрос")
+        live.apply(tool("t1"))
+        val card = live.snapshot().single { it.kind == ItemKind.TOOL }
+        assertTrue(live.toggleExpanded(card.id))
+
+        val reloaded = Transcript().apply { replaying = true; expandedKeys = keys }
+        reloaded.apply(user("вопрос"))
+        reloaded.apply(tool("t1"))
+        assertTrue(reloaded.snapshot().single { it.kind == ItemKind.TOOL }.expanded)
+    }
+
+    @Test
+    fun `отмотка забирает память о развернутых карточках под точкой отмотки`() {
+        val keys = mutableSetOf<String>()
+        val t = Transcript().apply { expandedKeys = keys }
+        t.addUserText("первый")
+        t.apply(thought("думаю о первом"))
+        t.addUserText("второй")
+        t.apply(thought("думаю о втором"))
+
+        val blocks = t.snapshot().filter { it.kind == ItemKind.THOUGHT }
+        assertTrue(t.toggleExpanded(blocks[1].id))
+        assertEquals(1, keys.size)
+
+        val second = t.snapshot().filter { it.kind == ItemKind.USER }[1]
+        t.cutFromUserMessage(second.id)
+
+        assertTrue(keys.isEmpty(), "срезанная карточка не должна оставлять ключ: иначе новый блок на том же номере приедет развернутым")
+    }
+
+    @Test
     fun `пустая мысль не создаёт карточку`() {
         val t = Transcript()
         t.addUserText("вопрос")
@@ -308,23 +415,19 @@ class TranscriptTest {
     }
 
     @Test
-    fun `мысль перестаёт расти на пределе`() {
+    fun `ход рассуждений не обрезается`() {
         val t = Transcript()
         t.addUserText("длинный ход")
-        // Кусок подобран так, чтобы карточка переходила предел с запасом:
-        // ровно по пределу маркер не нужен, а здесь он обязан появиться.
+        // Куски заведомо переводят предел, который здесь стоял раньше (30 000
+        // символов). Он снят: рассуждения читают целиком, и обрезанный ответ на
+        // вопрос «почему агент сделал именно так» бесполезен ровно там, где он
+        // нужен. Текст ответа агента, к слову, никогда не резался.
         val chunk = "м".repeat(1_999)
         repeat(40) { t.apply(thought(chunk)) }
 
         val block = t.snapshot().single { it.kind == ItemKind.THOUGHT }
-        assertTrue(
-            block.text.length <= Transcript.THOUGHT_TEXT_LIMIT + 64,
-            "карточка рассуждений не должна расти выше предела, а у неё ${block.text.length} символов",
-        )
-        assertTrue(block.text.startsWith("м".repeat(Transcript.THOUGHT_TEXT_LIMIT)), "начало мысли обязано остаться")
-        // Маркер ставится ровно один раз: как только текст упёрся в предел,
-        // новые куски дописываться уже не приходят.
-        assertEquals(1, Regex("обрезано").findAll(block.text).count())
+        assertEquals(40 * chunk.length, block.text.length, "ни один кусок мысли не потерялся")
+        assertEquals(0, Regex("обрезано").findAll(block.text).count(), "маркера обрезки быть не должно")
     }
 
     @Test

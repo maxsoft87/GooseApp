@@ -2,6 +2,12 @@
 
 **English** · [Русская версия](../docs_ru/roadmap.md)
 
+In 1.11.0 the reasoning trace stopped fighting with the person reading it. It is
+no longer truncated: measuring our own database showed that the 30,000-character
+limit was hitting every third turn, not a rare giant. And a block you expanded with
+the button stays expanded through any history reload — the auto-reload behind the
+watch strip used to fold it, which read as "I collapsed it myself and it opened the
+other way round".
 In 1.10.0 the phone stopped losing part of a conversation and started seeing
 somebody else's work. A chat that was continued on the desktop now opens in full:
 four client-side causes of "it loaded incompletely" were found and fixed — from an
@@ -36,6 +42,40 @@ transcript when the last messages are more than one screen away. The earlier
 1.3.0 story — model selection, the provider chip, the composer, and
 send-equals-stop — still holds. Below is what stayed out of scope, and why.
 
+## Done in 1.11.0
+
+- **The reasoning trace is no longer truncated.** The `THOUGHT_TEXT_LIMIT = 30 000`
+  cap introduced in 1.10.0 is gone. A reasoning card is the sum of the `thinking`
+  blocks of one question, and on our own database its median is 11,244 characters,
+  p90 is 63,977, p99 is 100,789 and the maximum is 127,687, with **32.95% of cards**
+  (608 out of 1,845) crossing the 30,000 line — so it was cutting every third turn,
+  not a rare giant. The worst card is 255 KB in UTF-16, and concatenating its chunks
+  costs 48 ms on the JVM across a turn that runs for tens of seconds. The agent's
+  answer text was never cut; a tool body keeps its limit (`TOOL_TEXT_LIMIT = 8 000`)
+  ([decisions.md §40](decisions.md)).
+- **The expanded state survives a history reload.** `expanded` lived in `ChatItem`,
+  while `session/load` assembles the feed as a new `Transcript` and swaps it in —
+  every card of that draft was born collapsed. History reloads are triggered by the
+  auto-reload behind the watch strip, the "Refresh" button and a reconnect after a
+  drop. The person's intent now lives in `expandedKeys` (one set per session in
+  `GooseConnection`), the same set is handed to the replay draft, and the state is
+  applied to the new feed by itself. Tool cards are cured by the same mechanism:
+  "Show details" disappeared in exactly the same way.
+- **Collapsing is remembered just like expanding.** `toggleExpanded` both writes and
+  removes the key: a load has no right to open a card and none to fold one — whatever
+  the person set is what comes back.
+- **The card key is a number within its kind, not an `id`.** The local `m1…` is
+  renumbered on every replay and shifted by a local user message, while the order of
+  cards of one kind inside a history stays the same: `thought:2`, `tool:1`. Rewinding
+  the history takes away the keys of the cards it cut, and `deleteSession` drops the
+  session's set entirely — otherwise a new turn would arrive expanded on somebody
+  else's memory.
+- **Tests: `:app` — 38** (`TranscriptTest` 23 + `ChatLinksTest` 6 + `WorkdirsTest` 9,
+  pure JVM). Five new tests covering reload and rewind; the test about the reasoning
+  cap was deleted along with the cap rather than flipped into its opposite, otherwise
+  it would have been preserving the old decision. Overall **106 tests, 0 failures,
+  6 skipped**, linter clean.
+
 ## Done in 1.10.0
 
 - **An incompletely loaded chat turned out to be four bugs.** Before fixing
@@ -65,8 +105,9 @@ send-equals-stop — still holds. Below is what stayed out of scope, and why.
   be an `indexOfFirst` over the whole chat — O(n²) on a replay of tens of thousands
   of records); a tool body is cut by `TOOL_TEXT_LIMIT = 8 000` with an honest
   marker "N characters in total" (the record on the live database is 3 419 552
-  characters in one message); reasoning has its own ceiling, 30 000; and the
-  manifest gained `largeHeap` ([decisions.md §38](decisions.md)).
+  characters in one message); reasoning got a 30,000 ceiling then (removed in
+  1.11.0, see above and §40); and the manifest gained `largeHeap`
+  ([decisions.md §38](decisions.md)).
 - **A turn from another client is visible.** There is no subscription in the
   protocol — on goose 1.65.0 the server does not broadcast `session/update` to a
   second client, and `session/live` does not exist at all (`-32601`); so we poll
@@ -455,9 +496,20 @@ rewritten for it.
 
 ## Requires checking on a live phone
 
-The build, the linter and 95 executing tests cannot confirm any of this — it needs
+The build, the linter and 100 executing tests cannot confirm any of this — it needs
 EMUI 15 in your hands:
 
+- **An expanded block across a reload (1.11.0, build 108).** Expand "Reasoning" in a
+  chat where a job is running from the PC and wait for the strip to auto-refresh (the
+  "Refresh" button works too): the block must stay expanded and keep growing with
+  text. Then collapse it yourself and wait for the next reload — it must stay
+  collapsed. Same with "Show details" on a tool card. Then edit your own message
+  above that turn (history rewind): a new block in the same place must not arrive
+  expanded.
+- **A long reasoning trace with no truncation (1.11.0).** Open the biggest chat,
+  expand the block on a turn with tools and read it to the end: the text must end
+  together with the thought, not with a truncation marker; scrolling a long expanded
+  block must not yank the feed around and must not kill the process.
 - **The connection watchdog behind a locked screen.** The mechanics (standby
   foreground service + `ACTIVE`/`IDLE` + wake lock + Wi-Fi lock + alarm + heartbeat)
   are written and compile, but EMUI's behaviour after 10–15 minutes in a pocket is

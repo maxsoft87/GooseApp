@@ -47,7 +47,7 @@ installing an artifact older than what is already on the phone, you need
 `adb install -r -d`.
 
 Which build is actually on the phone is shown at the bottom of the **Settings**
-screen ("Version 1.10.0 · build 106 · <sha>"), or:
+screen ("Version 1.11.0 · build 108 · <sha>"), or:
 
 ```bash
 adb shell dumpsys package app.goose.mobile | grep versionName
@@ -69,7 +69,7 @@ your own distribution.
 | `http://<distribution-address>/goose-mobile/<file>` | plain HTTP on the same directory | always; there is no TLS, but there is no browser blocking either |
 
 That is, a link to a build looks like this:
-`http://<distribution-address>/goose-mobile/goose-mobile-1.10.0-b<build>-<sha>-release.apk`.
+`http://<distribution-address>/goose-mobile/goose-mobile-1.11.0-b<build>-<sha>-release.apk`.
 The address points not at the app but at the web server that serves the directory
 with builds; if the host changes its address or port, only that has to change —
 the file names stay as they were. The port comes from the range that is forwarded

@@ -209,6 +209,20 @@ class GooseConnection(private val app: Application) {
 
     private val staged = mutableMapOf<String, Transcript>()
 
+    /**
+     * Карточки, развернутые человеком, — по набору на сессию.
+     *
+     * Держим именно здесь, а не в [Transcript]: загрузка истории собирает новый
+     * транскрипт и подменяет им прежнего, и намерение человека должно
+     * пережить эту подмену. Тот же набор отдаётся черновику проигрыша, поэтому
+     * развернутый ход рассуждений остаётся развернутым после автообновления из
+     * полоски наблюдения, кнопки «Обновить» и reconnect после обрыва.
+     */
+    private val expandedCards = mutableMapOf<String, MutableSet<String>>()
+
+    private fun expandedKeysOf(sessionId: String): MutableSet<String> =
+        expandedCards.getOrPut(sessionId) { mutableSetOf() }
+
     /** Сколько записей в истории было на момент последней загрузки — база для опроса. */
     private val renderedCounts = mutableMapOf<String, Long>()
 
@@ -627,8 +641,13 @@ class GooseConnection(private val app: Application) {
 
             is AcpEvent.ReplayStarted ->
                 // Живую ленту не трогаем: история собирается в черновик и
-                // подменяет её одним движением на ReplayFinished.
-                staged[event.sessionId] = Transcript().apply { replaying = true }
+                // подменяет её одним движением на ReplayFinished. Черновику
+                // отдаём набор развернутых карточек этой сессии — иначе каждая
+                // перезагрузка сворачивала бы то, что человек развернул сам.
+                staged[event.sessionId] = Transcript().apply {
+                    replaying = true
+                    expandedKeys = expandedKeysOf(event.sessionId)
+                }
 
             is AcpEvent.ReplayFinished -> {
                 val draft = staged.remove(event.sessionId)
@@ -749,7 +768,9 @@ class GooseConnection(private val app: Application) {
 
     // --- транскрипты и метаданные ----------------------------------------
 
-    fun transcript(sessionId: String): Transcript = transcripts.getOrPut(sessionId) { Transcript() }
+    fun transcript(sessionId: String): Transcript = transcripts.getOrPut(sessionId) {
+        Transcript().apply { expandedKeys = expandedKeysOf(sessionId) }
+    }
 
     fun transcriptFlow(sessionId: String): StateFlow<List<ChatItem>> =
         transcriptFlows.getOrPut(sessionId) { MutableStateFlow(transcript(sessionId).snapshot()) }
@@ -1204,6 +1225,7 @@ class GooseConnection(private val app: Application) {
         loaded.remove(sessionId)
         renderedCounts.remove(sessionId)
         localRuns.remove(sessionId)
+        expandedCards.remove(sessionId)
         if (watchSessionId == sessionId) detach()
         _sessions.value = _sessions.value.filterNot { it.sessionId == sessionId }
     }

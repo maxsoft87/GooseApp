@@ -132,8 +132,9 @@ The in-app flow and the mandatory EMUI battery settings are also in
   AcpClientTest ......... 23   client against MockWebServer/FakeAgent
   LiveGooseTest .........  6   against a live goose (skipped without GOOSE_LIVE=1)
 
-:app  — 33 tests, pure JVM (no Robolectric, no running server)
-  TranscriptTest ........ 18   merging thoughts into one turn block, replay borders, feed rollback
+:app  — 38 tests, pure JVM (no Robolectric, no running server)
+  TranscriptTest ........ 23   merging thoughts into one turn block, replay borders,
+                       feed rollback, and remembering which card a person expanded
   ChatLinksTest .........  6   link normalization: schemes, wrappers, a port inside the address
   WorkdirsTest ..........  9   path normalization, short name for the chip, candidate list
 ```
@@ -168,6 +169,12 @@ explicitly.
   `session/list`, so the name is picked up from there on entry and filled in
   after the first answer; until a name exists it says "New chat"
   ([docs_en/decisions.md §27](docs_en/decisions.md)).
+- **Expanded stays expanded.** A reasoning block and a tool card remember that a
+  person pressed "Expand": the state lives in a per-session set of keys rather than
+  in the feed itself, so it survives a history load — the auto-reload behind the
+  watch strip, the "Refresh" button and a reconnect after a drop. Collapsing is
+  remembered the same way: a load has no right to open a card, and none to fold one
+  ([docs_en/decisions.md §40](docs_en/decisions.md)).
 - **The reasoning trace is one card per request, collapsed by default.** The
   `agent_thought_chunk` pieces between two user messages are stitched into a
   single block (a paragraph break is inserted between non-adjacent ones), so
@@ -233,8 +240,8 @@ explicitly.
 - **A big chat opens.** The history is replayed into a draft and swapped in once
   instead of redrawing the feed on every chunk; a card is looked up in the last 64
   positions instead of scanning the whole chat; a tool body is cut at 8 000
-  characters with an honest "N characters in total" marker, reasoning at 30 000;
-  the manifest asks for `largeHeap`. The automatic reload leaves histories longer
+  characters with an honest "N characters in total" marker; the reasoning trace
+  itself is not cut at all; the manifest asks for `largeHeap`. The automatic reload leaves histories longer
   than 3 000 records alone — a threshold taken from a live distribution where the
   median is 84.5 and the maximum 36 486
   ([docs_en/decisions.md §38](docs_en/decisions.md)).

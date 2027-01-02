@@ -5,7 +5,6 @@ import app.goose.acp.ToolCallView
 import app.goose.acp.ToolKind
 import app.goose.acp.ToolStatus
 import app.goose.acp.Update
-import app.goose.acp.clampToolText
 
 /** Тип строки транскрипта — от него зависит layout в [ChatAdapter]. */
 enum class ItemKind { USER, AGENT, THOUGHT, TOOL, PLAN, ERROR, NOTICE }
@@ -71,6 +70,32 @@ class Transcript {
      */
     private var thoughtGap = false
 
+    /**
+     * Ключи карточек, которые развернул человек.
+     *
+     * `expanded` лежит в [ChatItem], а загрузка истории собирает ленту новым
+     * [Transcript] и подменяет прежнюю одним движением — вместе со списком
+     * пропадали и все развернутые карточки. Отсюда жалоба «развернул ход
+     * рассуждений, а его свернуло обратно»: перезагрузку вызывают автообновление
+     * из полоски наблюдения, кнопка «Обновить» и reconnect после обрыва.
+     *
+     * Набор передаётся извне (его держит [GooseConnection] на сессию) и
+     * переживает пересборку, поэтому намерение человека доживает до следующей
+     * ленты. Ключ — порядковый номер карточки своего рода (`thought:2`,
+     * `tool:1`), а не локальный id: `id` генерируются заново на каждом проигрыше
+     * и на каждом локальном сообщении, а вот порядок карточек в истории тот же.
+     * Механизм один для рассуждений и инструментов: ломались они вместе и по
+     * одной причине.
+     */
+    var expandedKeys: MutableSet<String>? = null
+
+    /** Номер карточки своего рода — из него собирается ключ. */
+    private var thoughtCards = 0
+    private var toolCards = 0
+
+    /** id строки → её ключ. Нужен, чтобы переключать [expandedKeys] по тапу. */
+    private val cardKeys = mutableMapOf<String, String>()
+
     fun snapshot(): List<ChatItem> = items.toList()
 
     fun clear() {
@@ -80,6 +105,11 @@ class Transcript {
         openPlan = null
         turnThought = null
         thoughtGap = false
+        // Счётчики тоже с нуля: лента начинается заново, и ключи должны
+        // соответствовать новой истории, а не остаткам прежней.
+        cardKeys.clear()
+        thoughtCards = 0
+        toolCards = 0
     }
 
     /**
@@ -132,7 +162,13 @@ class Transcript {
         val index = items.indexOfFirst { it.id == id && it.kind == ItemKind.USER }
         if (index < 0) return emptyList()
         val attachments = items[index].attachments
-        items.subList(index, items.size).clear()
+        val cut = items.subList(index, items.size)
+        // Что срезали — того как бы не было: ключи развернутых карточек ниже
+        // точки отмотки должны уйти, иначе новые карточки на тех же номерах
+        // вернулись бы развернутыми по чужой памяти.
+        val forgotten = cut.mapNotNull { cardKeys.remove(it.id) }
+        cut.clear()
+        expandedKeys?.removeAll(forgotten)
         openUser = null
         openAgent = null
         openPlan = null
@@ -233,7 +269,13 @@ class Transcript {
     fun toggleExpanded(id: String): Boolean {
         val index = items.indexOfFirst { it.id == id }
         if (index < 0) return false
-        items[index] = items[index].copy(expanded = !items[index].expanded)
+        val next = items[index].copy(expanded = !items[index].expanded)
+        items[index] = next
+        // То же намерение уходит в набор, который переживёт пересборку ленты.
+        // Сворачивание пишет не «свернуто», а просто забирает ключ: право
+        // раскрывать карточку есть только у человека, у загрузки — нет.
+        val key = cardKeys[id] ?: return true
+        if (next.expanded) expandedKeys?.add(key) else expandedKeys?.remove(key)
         return true
     }
 
@@ -285,6 +327,14 @@ class Transcript {
      * Карточка создаётся один раз на ход и дальше только растёт, поэтому
      * состояние `expanded` (развернул её пользователь или нет) сохраняется
      * само — его не нужно никуда переносить между кусками.
+     *
+     * Текст рассуждений не режется ничем: ход рассуждений читают целиком, и
+     * обрезанный кусок «почему агент сделал именно так» бесполезен ровно там,
+     * где он нужен. Ограничение, которое здесь стояло (30 000 символов), снято
+     * решением владельца; рассуждения приравнены к ответу агента, который тоже
+     * не режется. Дороговизну это окупает тем, что карточка свёрнута по
+     * умолчанию и её текст не кладётся в `TextView`, пока человек не развернул
+     * (см. [ChatAdapter]).
      */
     private fun appendThought(text: String) {
         if (text.isEmpty()) return
@@ -293,26 +343,22 @@ class Transcript {
             val index = indexOfTail { it.id == id }
             if (index >= 0) {
                 val old = items[index]
-                // Дальше не растём: см. [THOUGHT_TEXT_LIMIT]. Маркер обрезки
-                // ставит clampToolText, и стоит он ровно один раз: как только
-                // длина дошла до предела, новые куски сюда уже не приходят.
-                if (old.text.length >= THOUGHT_TEXT_LIMIT) return
                 val sep = if (thoughtGap && old.text.isNotEmpty() && !old.text.endsWith("\n")) "\n\n" else ""
-                items[index] = old.copy(
-                    text = clampToolText(old.text + sep + text, THOUGHT_TEXT_LIMIT) ?: (old.text + sep + text),
-                    streaming = true,
-                )
+                items[index] = old.copy(text = old.text + sep + text, streaming = true)
                 thoughtGap = false
                 return
             }
         }
+        val key = "thought:${thoughtCards++}"
         val fresh = ChatItem(
             id = nextId(),
             kind = ItemKind.THOUGHT,
-            text = clampToolText(text, THOUGHT_TEXT_LIMIT) ?: text,
+            text = text,
             streaming = true,
+            expanded = expandedKeys?.contains(key) == true,
         )
         items += fresh
+        cardKeys[fresh.id] = key
         turnThought = fresh.id
         thoughtGap = false
     }
@@ -361,7 +407,15 @@ class Transcript {
     private fun upsertTool(tool: ToolCallView) {
         val index = indexOfTail { it.kind == ItemKind.TOOL && it.tool?.id == tool.id }
         if (index < 0) {
-            items += ChatItem(id = nextId(), kind = ItemKind.TOOL, tool = tool)
+            val key = "tool:${toolCards++}"
+            val fresh = ChatItem(
+                id = nextId(),
+                kind = ItemKind.TOOL,
+                tool = tool,
+                expanded = expandedKeys?.contains(key) == true,
+            )
+            items += fresh
+            cardKeys[fresh.id] = key
             return
         }
         val old = items[index]
@@ -403,18 +457,6 @@ class Transcript {
     }
 
     companion object {
-        /**
-         * Предел текста рассуждений в одной карточке.
-         *
-         * Рассуждения — внутренняя кухня агента: карточка свёрнута по умолчанию,
-         * и человек читает её выборочно. Между тем в длинном ходе Goose набирает
-         * мысли одними кусками: в реальной сессии на 36 тысяч записей это
-         * мегабайты UTF-16 в одном ChatItem, которые ещё и копируются при каждой
-         * перерисовке. Ответ агента и тела инструментов под своими пределами,
-         * текст ответа намеренно не режем — его читают целиком.
-         */
-        const val THOUGHT_TEXT_LIMIT = 30_000
-
         /**
          * Сколько последних карточек просматривает [indexOfTail] до полного
          * поиска. Ход goose чередует карточку рассуждений, карточки инструментов
