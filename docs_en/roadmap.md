@@ -60,7 +60,7 @@ send-equals-stop — still holds. Below is what stayed out of scope, and why.
   drop. The person's intent now lives in `expandedKeys` (one set per session in
   `GooseConnection`), the same set is handed to the replay draft, and the state is
   applied to the new feed by itself. Tool cards are cured by the same mechanism:
-  "Show details" disappeared in exactly the same way.
+  the "Details" button disappeared in exactly the same way.
 - **Collapsing is remembered just like expanding.** `toggleExpanded` both writes and
   removes the key: a load has no right to open a card and none to fold one — whatever
   the person set is what comes back.
@@ -503,7 +503,7 @@ EMUI 15 in your hands:
   chat where a job is running from the PC and wait for the strip to auto-refresh (the
   "Refresh" button works too): the block must stay expanded and keep growing with
   text. Then collapse it yourself and wait for the next reload — it must stay
-  collapsed. Same with "Show details" on a tool card. Then edit your own message
+  collapsed. Same with the "Details" button on a tool card. Then edit your own message
   above that turn (history rewind): a new block in the same place must not arrive
   expanded.
 - **A long reasoning trace with no truncation (1.11.0).** Open the biggest chat,

@@ -1876,8 +1876,8 @@ it has no right to collapse anything.
 on every replay; on a live feed a local user message also sits in front, which the
 history does not have yet. The order of cards of one kind inside a history, though,
 stays the same, so a key is `thought:2`, `tool:1`. A tool card is cured by the same
-mechanism: it broke in exactly the same way, and "Show details" disappeared after a
-reload the same way too.
+mechanism: it broke in exactly the same way, and the "Details" button disappeared
+after a reload the same way too.
 
 **Keys have to be cleaned up.** Rewinding the history (`conversation/truncate` when
 a message is edited, §36) removes the tail of the feed while the counters do not roll
